@@ -2,10 +2,10 @@ import Crypto
 import Foundation
 
 enum Tokens {
-    static func generate() -> String {
+    static func generate(prefix: String = "sb_") -> String {
         var generator = SystemRandomNumberGenerator()
         let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
-        return "sb_" + bytes.map { String(format: "%02x", $0) }.joined()
+        return prefix + bytes.map { String(format: "%02x", $0) }.joined()
     }
 
     static func hash(_ token: String) -> String {

@@ -55,21 +55,72 @@ struct RPCError: Error {
     let message: String
 }
 
-/// Browsers send `Origin`; MCP clients on the Mac do not. Refusing it shuts out DNS-rebinding
-/// pages, as the transport spec requires, and a 401 carries the `WWW-Authenticate` challenge
-/// MCP clients look for.
+/// Guards `/mcp`. Locally, browsers are refused by their `Origin` (DNS rebinding, as the transport
+/// spec requires) and the account tokens work. Through the tunnel only OAuth access tokens are
+/// accepted, so a static token that leaks cannot be used from the internet, and the 401 challenge
+/// points at the protected resource metadata where Claude starts its sign-in.
 struct MCPGuardMiddleware: RouterMiddleware {
+    let db: PostgresClient
+    let oauth: OAuthStore?
+    let limiter: RateLimiter
+
+    static let allowedOrigins: Set<String> = ["https://claude.ai", "https://claude.com"]
+    static let connectingIP = HTTPField.Name("Cf-Connecting-IP")!
+
     func handle(_ request: Request, context: AppContext, next: (Request, AppContext) async throws -> Response) async throws -> Response {
-        if request.headers[.origin] != nil {
+        let remote = isRemote(request)
+        if let origin = request.headers[.origin], !(remote && allows(origin: origin)) {
+            context.logger.warning("mcp request refused by origin", metadata: ["origin": "\(origin.prefix(100))"])
             throw APIError(.forbidden, "requests from browsers are not accepted")
         }
-        do {
-            return try await next(request, context)
-        } catch let error as APIError where error.status == .unauthorized {
-            var response = try error.response(from: request, context: context)
-            response.headers[.wwwAuthenticate] = "Bearer realm=\"sugarbar\""
-            return response
+        if remote, !limiter.allow("mcp", limit: 600, per: .seconds(60)) {
+            throw APIError(.tooManyRequests, "too many requests")
         }
+        guard let token = bearerToken(request) else { return try challenge(request: request, context: context, error: nil) }
+        if let oauth, let accountId = try await oauth.account(forAccessToken: token, logger: context.logger) {
+            context.account.id = accountId
+        } else if !remote, let accountId = try await staticTokenAccount(token, logger: context.logger) {
+            context.account.id = accountId
+        } else {
+            return try challenge(request: request, context: context, error: "invalid_token")
+        }
+        return try await next(request, context)
+    }
+
+    func isRemote(_ request: Request) -> Bool {
+        guard let oauth else { return false }
+        if request.headers[Self.connectingIP] != nil { return true }
+        let host = request.head.authority ?? ""
+        return host.split(separator: ":").first.map { $0.lowercased() == oauth.configuration.host } ?? false
+    }
+
+    private func allows(origin: String) -> Bool {
+        Self.allowedOrigins.contains(origin) || origin == oauth?.configuration.publicURL
+    }
+
+    private func bearerToken(_ request: Request) -> String? {
+        guard let header = request.headers[.authorization], header.lowercased().hasPrefix("bearer ") else { return nil }
+        let token = header.dropFirst("bearer ".count).trimmingCharacters(in: .whitespaces)
+        return token.isEmpty ? nil : token
+    }
+
+    private func staticTokenAccount(_ token: String, logger: Logger) async throws -> Int64? {
+        for try await id in try await db.query("SELECT account_id FROM tokens WHERE token_hash = \(Tokens.hash(token))", logger: logger).decode(Int64.self) {
+            return id
+        }
+        return nil
+    }
+
+    private func challenge(request: Request, context: AppContext, error: String?) throws -> Response {
+        var response = try APIError.unauthorized.response(from: request, context: context)
+        var parameters = ["realm=\"sugarbar\""]
+        if let oauth {
+            parameters.append("resource_metadata=\"\(oauth.configuration.resourceMetadataURL)\"")
+            parameters.append("scope=\"\(OAuthRoutes.scope)\"")
+        }
+        if let error { parameters.append("error=\"\(error)\"") }
+        response.headers[.wwwAuthenticate] = "Bearer " + parameters.joined(separator: ", ")
+        return response
     }
 }
 

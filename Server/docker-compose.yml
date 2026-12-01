@@ -27,6 +27,9 @@ services:
       DATABASE_URL: postgres://sugarbar:${POSTGRES_PASSWORD:-sugarbar}@db:5432/sugarbar?sslmode=disable
       PORT: "8080"
       TZ: ${TZ:-Europe/Oslo}
+    env_file:
+      - path: ${HOME}/.config/sugarbar/server.env
+        required: false
     volumes:
       - secrets:/var/lib/sugarbar
     ports:
@@ -39,6 +42,18 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.2
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "--credentials-file", "/etc/cloudflared/credentials.json", "run"]
+    volumes:
+      - ./cloudflared/config.yml:/etc/cloudflared/config.yml:ro
+      - ${HOME}/.config/sugarbar/tunnel.json:/etc/cloudflared/credentials.json:ro
+    depends_on:
+      server:
+        condition: service_healthy
 
 volumes:
   pgdata:

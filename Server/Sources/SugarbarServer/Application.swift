@@ -10,12 +10,14 @@ public struct ServerConfiguration: Sendable {
     public var host: String
     public var port: Int
     public var glooko: GlookoBridgeConfiguration
+    public var oauth: OAuthConfiguration?
 
-    public init(databaseURL: String, host: String = "0.0.0.0", port: Int = 8080, glooko: GlookoBridgeConfiguration = .init(credentialsFile: nil)) {
+    public init(databaseURL: String, host: String = "0.0.0.0", port: Int = 8080, glooko: GlookoBridgeConfiguration = .init(credentialsFile: nil), oauth: OAuthConfiguration? = nil) {
         self.databaseURL = databaseURL
         self.host = host
         self.port = port
         self.glooko = glooko
+        self.oauth = oauth
     }
 
     public static func fromEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Self {
@@ -32,6 +34,9 @@ public struct ServerConfiguration: Sendable {
         if let rawURL = environment["GLOOKO_SIGN_IN_URL"], !rawURL.isEmpty {
             guard let url = URL(string: rawURL) else { throw ConfigurationError.invalid("GLOOKO_SIGN_IN_URL is not a URL") }
             configuration.glooko.signInURL = url
+        }
+        if let publicURL = environment["PUBLIC_URL"], !publicURL.isEmpty {
+            configuration.oauth = try OAuthConfiguration(publicURL: publicURL)
         }
         return configuration
     }
@@ -57,7 +62,13 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     authenticated.post("doses") { request, context in try await Doses.upload(request: request, context: context, db: db) }
     authenticated.get("doses") { request, context in try await Doses.list(request: request, context: context, db: db) }
 
-    let mcp = router.group("mcp").add(middleware: MCPGuardMiddleware()).add(middleware: AuthMiddleware(db: db))
+    let limiter = RateLimiter()
+    let oauth = configuration.oauth.map { OAuthStore(db: db, configuration: $0) }
+    if let oauth {
+        OAuthRoutes(store: oauth, limiter: limiter).register(on: router)
+    }
+
+    let mcp = router.group("mcp").add(middleware: MCPGuardMiddleware(db: db, oauth: oauth, limiter: limiter))
     mcp.post { request, context in try await MCPTransport.post(request: request, context: context, db: db) }
     mcp.get { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
     mcp.delete { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
