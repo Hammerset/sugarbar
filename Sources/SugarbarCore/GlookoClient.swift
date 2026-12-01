@@ -9,17 +9,16 @@ public let glookoSignInURL = URL(string: "https://my.glooko.com/users/sign_in?lo
 /// JSON endpoints its dashboard uses. Cookies ride on the transport's URLSession.
 public actor GlookoClient {
     private let transport: HTTPTransport
-    private let timeZone: TimeZone
     private var cachedSession: (email: String, session: Session)?
 
-    public init(transport: HTTPTransport, timeZone: TimeZone = .current) {
+    public init(transport: HTTPTransport) {
         self.transport = transport
-        self.timeZone = timeZone
     }
 
-    public func fetchHistory(email: String, password: String, from start: Date, to end: Date) async throws -> GlookoHistory {
+    /// `timeZone` is the one Glooko's wall-clock times are read in, the same on every device.
+    public func fetchHistory(email: String, password: String, from start: Date, to end: Date, timeZone: TimeZone) async throws -> GlookoHistory {
         try await withSession(email: email, password: password) { session in
-            try await self.fetchHistory(session, from: start, to: end)
+            try await self.fetchHistory(session, from: start, to: end, timeZone: timeZone)
         }
     }
 
@@ -81,12 +80,13 @@ public actor GlookoClient {
         )
     }
 
-    private func fetchHistory(_ session: Session, from start: Date, to end: Date) async throws -> GlookoHistory {
+    private func fetchHistory(_ session: Session, from start: Date, to end: Date, timeZone: TimeZone) async throws -> GlookoHistory {
+        let wallClock = GlookoWallClock(timeZone: timeZone)
         var components = URLComponents(url: session.apiBase.appending(path: "api/v3/graph/data"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "patient", value: session.patientId),
-            URLQueryItem(name: "startDate", value: formatGlookoTimestamp(start, timeZone: timeZone)),
-            URLQueryItem(name: "endDate", value: formatGlookoTimestamp(end, timeZone: timeZone)),
+            URLQueryItem(name: "startDate", value: wallClock.format(start)),
+            URLQueryItem(name: "endDate", value: wallClock.format(end)),
             URLQueryItem(name: "locale", value: "en-GB"),
             URLQueryItem(name: "insulinTooltips", value: "true"),
             URLQueryItem(name: "filterBgReadings", value: "true"),
@@ -139,7 +139,7 @@ public actor GlookoClient {
 
 private let browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:148.0) Gecko/20100101 Firefox/148.0"
 
-func formURLEncoded(_ fields: [(String, String)]) -> String {
+public func formURLEncoded(_ fields: [(String, String)]) -> String {
     var allowed = CharacterSet.alphanumerics
     allowed.insert(charactersIn: "-._*")
     return fields.map { name, value in

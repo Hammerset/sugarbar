@@ -72,9 +72,11 @@ public struct InsulinDose: Equatable, Sendable, Codable, Identifiable {
     /// replaces it; a manual one keeps its identity across edits, and two entered in the same minute stay apart.
     public var id: String {
         if origin == .manual, let entryId { return "\(manualDoseIdPrefix)\(entryId.uuidString)" }
-        let key = "\(kind.rawValue)-\(timestamp.timeIntervalSince1970)"
-        return occurrence.map { "\(key)#\($0)" } ?? key
+        return occurrence.map { "\(sameTimeKey)#\($0)" } ?? sameTimeKey
     }
+
+    /// What Glooko Doses of one kind at one time share; their ids differ only in the number after it.
+    var sameTimeKey: String { "\(kind.rawValue)-\(timestamp.timeIntervalSince1970)" }
 
     public var isManual: Bool { origin == .manual }
 
@@ -86,7 +88,7 @@ let manualDoseIdPrefix = "manual-"
 /// Numbers Glooko Doses that share a kind and time, ordered by their content so the same Glooko
 /// response numbers them the same way every time. Glooko carries no record id.
 func numberingSameTimeDoses(_ doses: [InsulinDose]) -> [InsulinDose] {
-    let groups = Dictionary(grouping: doses) { "\($0.kind.rawValue)-\($0.timestamp.timeIntervalSince1970)" }
+    let groups = Dictionary(grouping: doses, by: \.sameTimeKey)
     return groups.values.flatMap { group in
         group
             .sorted { ($0.units, $0.deviceName ?? "", $0.insulinName ?? "") < ($1.units, $1.deviceName ?? "", $1.insulinName ?? "") }
@@ -112,9 +114,14 @@ public let manualDoseMatchTolerance: TimeInterval = 20 * 60
 /// Drops each manual Dose that a Glooko Dose supersedes, pairing each with at most one partner,
 /// closest in time first. Doses whose units differ are both kept. A Glooko Dose that is only the
 /// Sync Server's copy of a manual Dose (an echo) is dropped first, so it never counts twice.
-public func reconcileDoses(_ doses: [InsulinDose], tolerance: TimeInterval = manualDoseMatchTolerance, echoes: Set<GlookoEcho> = []) -> [InsulinDose] {
+public func reconcileDoses(
+    _ doses: [InsulinDose],
+    tolerance: TimeInterval = manualDoseMatchTolerance,
+    echoes: Set<GlookoEcho> = [],
+    glookoTimeZone: TimeZone? = nil
+) -> [InsulinDose] {
     let doses = echoes.isEmpty ? doses : doses.filter { dose in
-        dose.isManual || dose.isFromPen || !echoes.contains { $0.matches(dose) }
+        dose.isManual || dose.isFromPen || !echoes.contains { $0.matches(dose, timeZone: glookoTimeZone) }
     }
     let manual = doses.filter(\.isManual)
     let glooko = doses.filter { !$0.isManual }

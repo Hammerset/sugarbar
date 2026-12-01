@@ -27,6 +27,9 @@ func glookoSyncWindows(cursor: Date?, now: Date, lookback: TimeInterval = doseLo
 /// Advances the cursor after each window so an interrupted backfill resumes where it stopped.
 /// Only when every window was fetched does it remove the Glooko Doses Glooko no longer returns,
 /// and never in a window that came back without any Doses, which is more likely an error than a fact.
+/// Glooko's times are read in the store's Glooko zone, never the device's own. Doses stored while
+/// another zone applied have other times and ids: the whole backfill span is then read once more
+/// and those copies removed.
 public func syncGlookoHistory(
     client: GlookoClient,
     store: HistoryStore,
@@ -34,8 +37,13 @@ public func syncGlookoHistory(
     now: Date = Date()
 ) async throws {
     var cursor = store.glookoCursor()
+    let timeZone = store.glookoTimeZone()
+    if cursor == nil { store.updateGlookoZones { $0.applied = timeZone.identifier } }
+    let changedZone = store.glookoZones().applied != timeZone.identifier
     let rereads = store.lastGlookoReread().map { now.timeIntervalSince($0) >= glookoRereadInterval || $0 > now } ?? true
-    let windows = glookoSyncWindows(cursor: cursor, now: now, lookback: rereads ? glookoRereadSpan : doseLookback)
+    let windows = changedZone
+        ? glookoSyncWindows(cursor: nil, now: now)
+        : glookoSyncWindows(cursor: cursor, now: now, lookback: rereads ? glookoRereadSpan : doseLookback)
     var fetched: [InsulinDose] = []
     var complete: [ClosedRange<Date>] = []
     for window in windows {
@@ -43,10 +51,12 @@ public func syncGlookoHistory(
             email: credentials.email,
             password: credentials.password,
             from: window.lowerBound,
-            to: window.upperBound
+            to: window.upperBound,
+            timeZone: timeZone
         )
         store.append(readings: history.readings)
         store.append(doses: history.doses)
+        store.removeGlookoDoses(renumberedIn: history.doses)
         fetched += history.doses
         if history.hasEveryDose, !history.doses.isEmpty { complete.append(window) }
         let settled = window.upperBound < now.addingTimeInterval(-doseLookback) ? window.upperBound : nil
@@ -57,8 +67,11 @@ public func syncGlookoHistory(
     }
     if let oldest = windows.first?.lowerBound.addingTimeInterval(glookoRemovalMargin) {
         for window in complete where window.upperBound > oldest {
-            store.removeGlookoDoses(in: max(window.lowerBound, oldest)...window.upperBound, missingFrom: fetched)
+            // Read in a zone further west, a recent Dose was stored with a time still to come.
+            let end = changedZone && window == windows.last ? Date.distantFuture : window.upperBound
+            store.removeGlookoDoses(in: max(window.lowerBound, oldest)...end, missingFrom: fetched)
         }
     }
-    if rereads { store.setLastGlookoReread(now) }
+    if rereads || changedZone { store.setLastGlookoReread(now) }
+    if changedZone { store.updateGlookoZones { $0.applied = timeZone.identifier } }
 }

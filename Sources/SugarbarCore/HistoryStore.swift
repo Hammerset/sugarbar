@@ -19,6 +19,8 @@ public protocol HistoryStore: AnyObject, Sendable {
     func setLastGlookoReread(_ date: Date)
     func glookoEchoes() -> Set<GlookoEcho>
     func setGlookoEchoes(_ echoes: Set<GlookoEcho>)
+    func glookoZones() -> GlookoZones
+    @discardableResult func updateGlookoZones(_ change: (inout GlookoZones) -> Void) -> GlookoZones
 }
 
 public extension HistoryStore {
@@ -38,6 +40,18 @@ public extension HistoryStore {
         return gone
     }
 
+    /// Glooko Doses sharing a kind and time are numbered afresh on every read. When one of them is
+    /// removed in Glooko the rest move down, and the highest stored number is a second copy of a Dose.
+    @discardableResult
+    func removeGlookoDoses(renumberedIn fetched: [InsulinDose]) -> [InsulinDose] {
+        let kept = Set(fetched.map(\.id))
+        let times = Set(fetched.map(\.sameTimeKey))
+        guard !times.isEmpty else { return [] }
+        let gone = allDoses().filter { !$0.isManual && times.contains($0.sameTimeKey) && !kept.contains($0.id) }
+        for dose in gone { delete(dose: dose) }
+        return gone
+    }
+
     func recentManualDoses(now: Date, lookback: TimeInterval = 48 * 3600) -> [InsulinDose] {
         doses(in: now.addingTimeInterval(-lookback)...now.addingTimeInterval(86400))
             .filter(\.isManual)
@@ -53,9 +67,9 @@ public extension HistoryStore {
 
 /// Reconciliation must see the Doses just outside the interval, or a manual Dose at its edge
 /// would lose the Glooko Dose that supersedes it.
-func reconciledDoses(in interval: ClosedRange<Date>, echoes: Set<GlookoEcho>, raw: (ClosedRange<Date>) -> [InsulinDose]) -> [InsulinDose] {
+func reconciledDoses(in interval: ClosedRange<Date>, echoes: Set<GlookoEcho>, glookoTimeZone: TimeZone?, raw: (ClosedRange<Date>) -> [InsulinDose]) -> [InsulinDose] {
     let widened = interval.lowerBound.addingTimeInterval(-manualDoseMatchTolerance)...interval.upperBound.addingTimeInterval(manualDoseMatchTolerance)
-    return reconcileDoses(raw(widened), echoes: echoes).filter { interval.contains($0.timestamp) }
+    return reconcileDoses(raw(widened), echoes: echoes, glookoTimeZone: glookoTimeZone).filter { interval.contains($0.timestamp) }
 }
 
 public struct DoseDeletion: Equatable, Sendable {
@@ -118,6 +132,7 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
     private var doseMonths: [MonthKey: [String: InsulinDose]] = [:]
     private var deletionMonths: [MonthKey: [String: Date]] = [:]
     private var echoes: Set<GlookoEcho>?
+    private var zones: GlookoZones?
 
     public init(directory: URL = FileHistoryStore.defaultDirectory()) {
         self.directory = directory
@@ -143,7 +158,7 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
 
     public func doses(in interval: ClosedRange<Date>) -> [InsulinDose] {
         lock.withLock {
-            reconciledDoses(in: interval, echoes: loadedEchoes()) { widened in
+            reconciledDoses(in: interval, echoes: loadedEchoes(), glookoTimeZone: loadedZones().timeZone) { widened in
                 MonthKey.covering(widened).flatMap { loadedDoses($0).values.filter { widened.contains($0.timestamp) } }
             }
         }
@@ -287,6 +302,31 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
         return loaded
     }
 
+    public func glookoZones() -> GlookoZones {
+        lock.withLock { loadedZones() }
+    }
+
+    @discardableResult
+    public func updateGlookoZones(_ change: (inout GlookoZones) -> Void) -> GlookoZones {
+        lock.withLock {
+            var updated = loadedZones()
+            change(&updated)
+            guard updated != zones else { return updated }
+            zones = updated
+            if let data = try? JSONEncoder().encode(updated) { try? data.write(to: zonesFile, options: .atomic) }
+            return updated
+        }
+    }
+
+    private var zonesFile: URL { directory.appending(path: "glooko-zones.json") }
+
+    private func loadedZones() -> GlookoZones {
+        if let zones { return zones }
+        let loaded = (try? Data(contentsOf: zonesFile)).flatMap { try? JSONDecoder().decode(GlookoZones.self, from: $0) } ?? GlookoZones()
+        zones = loaded
+        return loaded
+    }
+
     private func readingsFile(_ key: MonthKey) -> URL { directory.appending(path: "readings-\(key).tsv") }
     private func dosesFile(_ key: MonthKey) -> URL { directory.appending(path: "doses-\(key).jsonl") }
 
@@ -367,6 +407,7 @@ public final class InMemoryHistoryStore: HistoryStore, @unchecked Sendable {
     private var cursor: Date?
     private var reread: Date?
     private var echoes: Set<GlookoEcho> = []
+    private var zones = GlookoZones()
 
     public init() {}
 
@@ -376,7 +417,7 @@ public final class InMemoryHistoryStore: HistoryStore, @unchecked Sendable {
 
     public func doses(in interval: ClosedRange<Date>) -> [InsulinDose] {
         lock.withLock {
-            reconciledDoses(in: interval, echoes: echoes) { widened in storedDoses.values.filter { widened.contains($0.timestamp) } }
+            reconciledDoses(in: interval, echoes: echoes, glookoTimeZone: zones.timeZone) { widened in storedDoses.values.filter { widened.contains($0.timestamp) } }
         }
     }
 
@@ -420,6 +461,15 @@ public final class InMemoryHistoryStore: HistoryStore, @unchecked Sendable {
     public func setLastGlookoReread(_ date: Date) { lock.withLock { reread = date } }
     public func glookoEchoes() -> Set<GlookoEcho> { lock.withLock { echoes } }
     public func setGlookoEchoes(_ echoes: Set<GlookoEcho>) { lock.withLock { self.echoes = echoes } }
+    public func glookoZones() -> GlookoZones { lock.withLock { zones } }
+
+    @discardableResult
+    public func updateGlookoZones(_ change: (inout GlookoZones) -> Void) -> GlookoZones {
+        lock.withLock {
+            change(&zones)
+            return zones
+        }
+    }
 }
 
 struct MonthKey: Hashable, CustomStringConvertible {

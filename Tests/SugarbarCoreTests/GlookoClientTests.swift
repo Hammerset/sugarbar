@@ -69,7 +69,7 @@ private let oslo = TimeZone(identifier: "Europe/Oslo")!
     }
 
     @Test func toleratesMissingSeries() throws {
-        let history = try decodeGlookoHistory(Data(#"{ "series": {} }"#.utf8))
+        let history = try decodeGlookoHistory(Data(#"{ "series": {} }"#.utf8), timeZone: oslo)
         #expect(history.doses.isEmpty && history.readings.isEmpty)
     }
 
@@ -99,10 +99,11 @@ private let oslo = TimeZone(identifier: "Europe/Oslo")!
         let transport = FakeTransport()
         await stubHappyPath(transport)
 
-        let client = GlookoClient(transport: transport, timeZone: oslo)
+        let client = GlookoClient(transport: transport)
         let history = try await client.fetchHistory(
             email: "a@b.no", password: "p w",
-            from: Date(timeIntervalSince1970: 1_791_700_000), to: Date(timeIntervalSince1970: 1_791_800_000)
+            from: Date(timeIntervalSince1970: 1_791_700_000), to: Date(timeIntervalSince1970: 1_791_800_000),
+            timeZone: oslo
         )
         #expect(history.doses.count == 2)
 
@@ -128,10 +129,11 @@ private let oslo = TimeZone(identifier: "Europe/Oslo")!
         let transport = FakeTransport()
         await stubHappyPath(transport)
         let store = InMemoryHistoryStore()
+        store.updateGlookoZones { $0.home = oslo.identifier }
         let now = Date(timeIntervalSince1970: 1_791_830_000)
 
         try await syncGlookoHistory(
-            client: GlookoClient(transport: transport, timeZone: oslo),
+            client: GlookoClient(transport: transport),
             store: store,
             credentials: Credentials(email: "a@b.no", password: "pw"),
             now: now
@@ -150,7 +152,7 @@ private let oslo = TimeZone(identifier: "Europe/Oslo")!
 
         let client = GlookoClient(transport: transport)
         await #expect(throws: GlookoError.authenticationFailed) {
-            try await client.fetchHistory(email: "a@b.no", password: "bad", from: .distantPast, to: .distantFuture)
+            try await client.fetchHistory(email: "a@b.no", password: "bad", from: .distantPast, to: .distantFuture, timeZone: oslo)
         }
     }
 
@@ -166,8 +168,8 @@ private let oslo = TimeZone(identifier: "Europe/Oslo")!
         await transport.stub(host: "eu.api.glooko.com", path: "/api/v3/graph/data", json: dosesJSON)
 
         let client = GlookoClient(transport: transport)
-        _ = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture)
-        let history = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture)
+        _ = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture, timeZone: oslo)
+        let history = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture, timeZone: oslo)
 
         #expect(history.doses.count == 2)
         #expect(await transport.requestCount(host: "my.glooko.com", path: "/users/sign_in") == 4)
@@ -185,10 +187,10 @@ private let oslo = TimeZone(identifier: "Europe/Oslo")!
         await transport.stub(host: "eu.api.glooko.com", path: "/api/v3/graph/data", json: dosesJSON)
 
         let client = GlookoClient(transport: transport)
-        _ = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture)
+        _ = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture, timeZone: oslo)
         #expect(await transport.requestCount(host: "my.glooko.com", path: "/users/sign_in") == 2)
 
-        let history = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture)
+        let history = try await client.fetchHistory(email: "a@b.no", password: "pw", from: .distantPast, to: .distantFuture, timeZone: oslo)
         #expect(history.doses.count == 2)
         #expect(await transport.requestCount(host: "my.glooko.com", path: "/users/sign_in") == 4)
         #expect(await transport.requestCount(host: "eu.api.glooko.com", path: "/api/v3/graph/data") == 3)

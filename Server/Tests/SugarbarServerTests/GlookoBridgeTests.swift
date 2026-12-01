@@ -2,6 +2,7 @@ import Foundation
 import HummingbirdTesting
 import Logging
 import PostgresNIO
+import struct SugarbarCore.GlookoWallClock
 import Synchronization
 import Testing
 @testable import SugarbarServer
@@ -486,13 +487,5 @@ extension TestClientProtocol {
             try await run()
             #expect(await fake.liveFoods.count == 2)
         }
-    }
-
-    @Test func wallClockFollowsDaylightSavingAtTheEntrysOwnDate() {
-        let beforeSwitch = Date(timeIntervalSince1970: 1_774_744_200)
-        #expect(oslo.format(beforeSwitch) == "2026-03-29T01:30:00.000Z")
-        #expect(oslo.format(beforeSwitch.addingTimeInterval(3600)) == "2026-03-29T03:30:00.000Z")
-        #expect(oslo.parse("2026-03-29T03:30:00.000Z") == beforeSwitch.addingTimeInterval(3600))
-        #expect(oslo.parse("2026-07-01T12:00:00.000Z") == Date(timeIntervalSince1970: 1_782_900_000))
     }
 }

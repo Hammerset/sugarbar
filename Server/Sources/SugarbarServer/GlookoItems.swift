@@ -1,5 +1,6 @@
 import Crypto
 import Foundation
+import SugarbarCore
 
 /// The Glooko entry one Sugarbar record should be, without the per-write stamps.
 struct GlookoItem: Equatable {
