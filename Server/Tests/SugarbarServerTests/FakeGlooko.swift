@@ -36,6 +36,13 @@ actor FakeGlooko {
         ]
     }
 
+    func addAppInsulin(guid: String, kind: String, timestamp: String, units: Double) {
+        insulins[guid] = [
+            "guid": .string(guid), "timestamp": .string(timestamp), "value": .double(units), "insulinType": .string(kind),
+            "softDeleted": .bool(false), "updatedAt": .string(nextUpdate()), "updatedBy": .string("GLOOKO-APP"),
+        ]
+    }
+
     var liveFoods: [[String: JSONValue]] { foods.values.filter { $0["softDeleted"] != .bool(true) } }
     var liveInsulins: [[String: JSONValue]] { insulins.values.filter { $0["softDeleted"] != .bool(true) } }
 

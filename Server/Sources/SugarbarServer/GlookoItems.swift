@@ -141,13 +141,44 @@ enum GlookoItems {
         ))
     }
 
+    /// Carbs, time and name as edited in the Glooko app, laid over the stored Meal. Only what differs
+    /// from `sent`, the entry Glooko last had from Sugarbar, is taken, so everything Glooko does not
+    /// hold (absorption, fat, protein, plan) and anything it merely hands back is kept as it was.
+    static func merging(_ food: GlookoFood, into meal: JSONValue, sent: GlookoItem, wallClock: GlookoWallClock) -> JSONValue? {
+        guard case .object(var fields) = meal, let carbs = food.carbs, carbs > 0,
+              let timestamp = food.timestamp, let eatenAt = wallClock.parse(timestamp)
+        else { return nil }
+        if sent.fields["carbs"]?.doubleValue.map({ abs($0 - carbs) < 0.001 }) != true {
+            fields["carbsGrams"] = .double(carbs)
+        }
+        if sent.fields["timestamp"]?.stringValue.flatMap(wallClock.parse).map({ abs($0.timeIntervalSince(eatenAt)) < 0.001 }) != true {
+            fields["timestamp"] = .double(eatenAt.timeIntervalSinceReferenceDate)
+        }
+        if let name = food.name, sent.fields["name"]?.stringValue != name {
+            fields["summary"] = .string(name)
+        }
+        return .object(fields)
+    }
+
     /// What of a Glooko food Sugarbar reflects, to notice edits made in the Glooko app.
     static func remoteFingerprint(_ food: GlookoFood) -> String {
+        remoteFingerprint(timestamp: food.timestamp, name: food.name, carbs: food.carbs, softDeleted: food.softDeleted ?? false)
+    }
+
+    /// The same for a food Sugarbar wrote, as the feed will hand it back.
+    static func remoteFingerprint(_ item: GlookoItem) -> String {
+        remoteFingerprint(
+            timestamp: item.fields["timestamp"]?.stringValue, name: item.fields["name"]?.stringValue,
+            carbs: item.fields["carbs"]?.doubleValue, softDeleted: item.isDeleted
+        )
+    }
+
+    private static func remoteFingerprint(timestamp: String?, name: String?, carbs: Double?, softDeleted: Bool) -> String {
         fingerprint([
-            "timestamp": food.timestamp.map(JSONValue.string) ?? .null,
-            "name": food.name.map(JSONValue.string) ?? .null,
-            "carbs": food.carbs.map(JSONValue.double) ?? .null,
-            "softDeleted": .bool(food.softDeleted ?? false),
+            "timestamp": timestamp.map(JSONValue.string) ?? .null,
+            "name": name.map(JSONValue.string) ?? .null,
+            "carbs": carbs.map(JSONValue.double) ?? .null,
+            "softDeleted": .bool(softDeleted),
         ])
     }
 }
