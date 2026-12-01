@@ -99,6 +99,43 @@ enum Migrations {
         (3, [
             "ALTER TABLE doses ADD COLUMN deleted boolean NOT NULL DEFAULT false",
         ]),
+        (4, [
+            """
+            CREATE TABLE owner_passwords (
+                account_id bigint PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                hash text NOT NULL,
+                updated_at timestamptz NOT NULL DEFAULT now()
+            )
+            """,
+            """
+            CREATE TABLE oauth_codes (
+                code_hash text PRIMARY KEY,
+                account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                client_id text NOT NULL,
+                redirect_uri text NOT NULL,
+                code_challenge text NOT NULL,
+                expires_at timestamptz NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE oauth_grants (
+                id bigserial PRIMARY KEY,
+                account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                client_id text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now()
+            )
+            """,
+            """
+            CREATE TABLE oauth_tokens (
+                token_hash text PRIMARY KEY,
+                grant_id bigint NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+                kind text NOT NULL CHECK (kind IN ('access', 'refresh')),
+                expires_at timestamptz NOT NULL,
+                used_at timestamptz
+            )
+            """,
+            "CREATE INDEX oauth_tokens_grant ON oauth_tokens (grant_id)",
+        ]),
     ]
 
     /// Applies pending migrations in one transaction; the advisory lock lets several

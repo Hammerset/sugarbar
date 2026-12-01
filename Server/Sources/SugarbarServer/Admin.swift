@@ -10,6 +10,8 @@ public enum AdminCommand {
     case setGlooko(account: String, email: String, password: String)
     case removeGlooko(account: String)
     case resendGlooko(account: String, ids: [String])
+    case setOwnerPassword(account: String, password: String)
+    case revokeOAuth(account: String)
 
     public static let usage = """
         usage: sugarbar-server [serve]
@@ -20,6 +22,8 @@ public enum AdminCommand {
                sugarbar-server set-glooko <name> <email>   store the Glooko login for an account (password on stdin)
                sugarbar-server remove-glooko <name>    forget the Glooko login of an account
                sugarbar-server resend-glooko <name> <record-id>...   send these Meals or manual Doses to Glooko again, even older ones
+               sugarbar-server set-owner-password <name>   set the password for Claude connector sign-in (on stdin)
+               sugarbar-server revoke-oauth <name>     sign out every Claude connector of an account
         """
 
     public init?(arguments: [String]) {
@@ -29,19 +33,24 @@ public enum AdminCommand {
         case ("list-accounts", 1): self = .listAccounts
         case ("revoke-token", 2): self = .revokeTokens(account: arguments[1])
         case ("remove-glooko", 2): self = .removeGlooko(account: arguments[1])
+        case ("revoke-oauth", 2): self = .revokeOAuth(account: arguments[1])
         case ("resend-glooko", 3...): self = .resendGlooko(account: arguments[1], ids: Array(arguments.dropFirst(2)))
         default: return nil
         }
     }
 
-    /// `set-glooko` reads the password from stdin, so it never appears in shell history or `ps`.
+    /// Passwords come from stdin, so they never appear in shell history or `ps`.
     public init?(arguments: [String], readPassword: () -> String?) {
-        guard arguments.first == "set-glooko", arguments.count == 3 else {
+        switch (arguments.first, arguments.count) {
+        case ("set-glooko", 3):
+            guard let password = readPassword()?.trimmingCharacters(in: .newlines), !password.isEmpty else { return nil }
+            self = .setGlooko(account: arguments[1], email: arguments[2], password: password)
+        case ("set-owner-password", 2):
+            guard let password = readPassword()?.trimmingCharacters(in: .newlines), !password.isEmpty else { return nil }
+            self = .setOwnerPassword(account: arguments[1], password: password)
+        default:
             self.init(arguments: arguments)
-            return
         }
-        guard let password = readPassword()?.trimmingCharacters(in: .newlines), !password.isEmpty else { return nil }
-        self = .setGlooko(account: arguments[1], email: arguments[2], password: password)
     }
 
     /// Runs against `DATABASE_URL`, applying migrations first, and returns what to print.
@@ -118,6 +127,30 @@ public enum AdminCommand {
                 try await GlookoBridge.resend(accountId: accountId, sourceIds: ids, on: connection, logger: logger)
             }
             return (lines + ["the bridge sends them on its next tick"]).joined(separator: "\n")
+        case .setOwnerPassword(let name, let password):
+            guard password.count >= OwnerPassword.minimumLength else {
+                throw ConfigurationError.invalid("the password needs at least \(OwnerPassword.minimumLength) characters")
+            }
+            let accountId = try await Self.accountId(name, db: db, logger: logger)
+            let hash = try OwnerPassword.hash(password)
+            try await db.query(
+                """
+                INSERT INTO owner_passwords (account_id, hash) VALUES (\(accountId), \(hash))
+                ON CONFLICT (account_id) DO UPDATE SET hash = excluded.hash, updated_at = now()
+                """,
+                logger: logger
+            )
+            return "stored the connector sign-in password for \(name); existing sign-ins stay valid (revoke-oauth ends them)"
+        case .revokeOAuth(let name):
+            let accountId = try await Self.accountId(name, db: db, logger: logger)
+            var revoked = 0
+            for try await _ in try await db.query(
+                "DELETE FROM oauth_grants WHERE account_id = \(accountId) RETURNING 1", logger: logger
+            ).decode(Int32.self) {
+                revoked += 1
+            }
+            try await db.query("DELETE FROM oauth_codes WHERE account_id = \(accountId)", logger: logger)
+            return "revoked \(revoked) connector sign-in(s) of \(name)"
         }
     }
 

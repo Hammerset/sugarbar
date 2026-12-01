@@ -39,6 +39,7 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 | `LOG_LEVEL` | `info` | |
 | `TZ` | `Europe/Oslo` in compose, UTC otherwise | Time zone the MCP tools show times in when the apps have not set one for the Glooko bridge. |
 | `GLOOKO_CREDENTIALS_FILE` | `/var/lib/sugarbar/glooko-credentials.json` in the image, unset otherwise | Where `set-glooko` keeps Glooko logins. Without it the Glooko bridge does not run. |
+| `PUBLIC_URL` | unset | `https://host` the server is reachable at from the internet. Turns on the OAuth sign-in for claude.ai connectors; see [Claude on the phone](#claude-on-the-phone-the-web-and-in-cloud-sessions). Compose reads it from `~/.config/sugarbar/server.env`. |
 | `GLOOKO_SIGN_IN_URL` | `https://my.glooko.com/users/sign_in?locale=en-GB` | Only for pointing the bridge at a fake Glooko in tests. |
 
 Migrations run at startup (table `schema_migrations`), so a new version upgrades the schema by itself.
@@ -54,6 +55,8 @@ sugarbar-server create-account <name>   # new account, prints its first token
 sugarbar-server create-token <name>     # another token for an existing account (e.g. a new device)
 sugarbar-server list-accounts
 sugarbar-server revoke-token <name>     # revokes every token of that account
+sugarbar-server set-owner-password <name>   # connector sign-in password, on stdin
+sugarbar-server revoke-oauth <name>     # signs out every claude.ai connector
 ```
 
 In compose, prefix with `docker compose exec server`.
@@ -97,7 +100,7 @@ Run one server instance per database while the bridge is on: it assumes it is th
 
 ## Claude (MCP)
 
-`POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude Desktop or Claude Code can read everything the apps sync and log Meals and manual Doses. It speaks Streamable HTTP (protocol versions 2025-11-25, 2025-06-18 and 2025-03-26) without the optional SSE stream: one JSON-RPC message per POST, answered with one JSON response; notifications get `202`; `GET` and `DELETE` get `405`; there are no sessions. It takes the same account token as the apps (`Authorization: Bearer …`); a missing or wrong token gets `401` with `WWW-Authenticate: Bearer`. Requests carrying an `Origin` header (browsers) get `403`.
+`POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude Desktop or Claude Code can read everything the apps sync and log Meals and manual Doses. It speaks Streamable HTTP (protocol versions 2025-11-25, 2025-06-18 and 2025-03-26) without the optional SSE stream: one JSON-RPC message per POST, answered with one JSON response; notifications get `202`; `GET` and `DELETE` get `405`; there are no sessions. Locally it takes the same account token as the apps (`Authorization: Bearer …`); a missing or wrong token gets `401` with `WWW-Authenticate: Bearer`, and requests carrying an `Origin` header (browsers) get `403`. Through the tunnel it takes OAuth tokens instead (see [below](#claude-on-the-phone-the-web-and-in-cloud-sessions)).
 
 Tools (times are shown in the time zone the apps set for the Glooko bridge, else the server's; every tool takes `time_zone` to override, and ranges take `from`/`to` in ISO 8601 with or without offset, or `hours`):
 
@@ -124,7 +127,7 @@ claude mcp add --scope user --transport http sugarbar http://localhost:8090/mcp 
 
 ### Connect Claude Desktop
 
-Claude Desktop's own connectors (Settings → Connectors) need a public HTTPS URL, so for the local server use the `mcp-remote` stdio bridge (needs Node.js). In `~/Library/Application Support/Claude/claude_desktop_config.json`:
+Claude Desktop's own connectors (Settings → Connectors) are the claude.ai custom connector below. Without the tunnel, use the `mcp-remote` stdio bridge (needs Node.js). In `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ```json
 {
@@ -140,13 +143,46 @@ Claude Desktop's own connectors (Settings → Connectors) need a public HTTPS UR
 
 The header goes through `env` because Claude Desktop splits arguments that contain spaces. Restart Claude Desktop afterwards. If the token is wrong, `mcp-remote` sees the `401` and tries to start an OAuth sign-in, which fails: fix the token rather than following it.
 
-### Before hosting it
+### Claude on the phone, the web and in cloud sessions
 
-The endpoint is shaped for remote use (stateless, bearer-authenticated, `WWW-Authenticate` on `401`), but on the public internet it would still need:
+claude.ai custom connectors (used by the Claude iPhone app, claude.ai, Claude Desktop's own connectors and Claude Code cloud sessions) connect from Anthropic's servers, so they need the endpoint on the public internet over HTTPS with OAuth. The server has a small OAuth 2.1 authorization server for that, switched on by `PUBLIC_URL`, and a Cloudflare Tunnel sidecar publishes it.
 
-- HTTPS in front (Fly.io and Cloud Run give it).
-- OAuth 2.1 as in the MCP authorization spec, so claude.ai/Claude Desktop connectors can sign in without a pasted token: Protected Resource Metadata at `/.well-known/oauth-protected-resource` (RFC 9728) named from the `WWW-Authenticate` `resource_metadata` parameter, an authorization server (or a hosted one), client registration, and checking each token's audience. Static account tokens can stay for the apps and Claude Code.
-- An `Origin` allow-list instead of refusing every browser, if a web client should ever call it, and rate limiting.
+**What is exposed.** Only `POST /mcp`, `/.well-known/oauth-protected-resource[/mcp]`, `/.well-known/oauth-authorization-server` and `/oauth/authorize|token` go through the tunnel (`cloudflared/config.yml`); everything else, including `/v1/*`, answers 404 there. Requests that arrive through the tunnel (they carry `Cf-Connecting-IP`, or the public host name) accept only OAuth access tokens, never the static account tokens, are limited to 600 a minute, and may carry an `Origin` of `https://claude.ai`, `https://claude.com` or the public URL. Local requests behave as before: static tokens work and browsers are refused.
+
+**How sign-in works** (MCP authorization spec 2025-11-25, as Claude's connectors implement it):
+
+- `/mcp` answers `401` with `WWW-Authenticate: Bearer resource_metadata="<PUBLIC_URL>/.well-known/oauth-protected-resource/mcp", scope="mcp"`. The metadata names `<PUBLIC_URL>/mcp` as the resource and `<PUBLIC_URL>` as the authorization server.
+- Clients are identified by Client ID Metadata Documents, and only Claude's published ones are accepted: `https://claude.ai/oauth/mcp-oauth-client-metadata` (redirect `https://claude.ai/api/mcp/auth_callback`) and `https://claude.ai/oauth/claude-code-client-metadata` (loopback `http://localhost|127.0.0.1:<any port>/callback`). Their redirect URIs are built in, so the server never fetches a URL a client hands it, and there is no dynamic client registration. An unknown client or redirect URI gets an error page, never a redirect.
+- `/oauth/authorize` shows a sign-in page: account name and the owner password. PKCE with S256 is required; `resource`, if sent, must be `<PUBLIC_URL>/mcp`. The code lives 5 minutes, is single use and bound to the client, redirect URI and challenge; the redirect carries `iss` (RFC 9207).
+- `/oauth/token` (public client, `token_endpoint_auth_method` `none`) returns a 1-hour access token and a 30-day refresh token. Every refresh rotates the refresh token; presenting a used one again revokes the whole sign-in. Codes and tokens are stored only as SHA-256 hashes.
+- After 10 failed sign-ins in 15 minutes the sign-in page refuses everyone for the rest of that window (an attacker can lock the owner out for a while, never in). The authorize and token endpoints take 60 requests a minute. The limits live in memory, so a restart resets them.
+
+Admin commands:
+
+```sh
+security find-generic-password -s sugarbar-mcp-login -w | docker compose exec -T server sugarbar-server set-owner-password <name>
+docker compose exec server sugarbar-server revoke-oauth <name>   # signs out every connector of the account
+```
+
+`set-owner-password` reads the password from stdin (at least 12 characters) and stores a scrypt hash (N=2^15, r=8, p=1). Changing it does not end existing sign-ins; `revoke-oauth` does, and Claude then asks to sign in again.
+
+**Set up the tunnel** (once, with an account on Cloudflare that holds the domain):
+
+```sh
+brew install cloudflared
+cloudflared tunnel login                       # pick the domain in the browser
+cloudflared tunnel create sugarbar-mcp
+mkdir -p ~/.config/sugarbar && cp ~/.cloudflared/<tunnel-id>.json ~/.config/sugarbar/tunnel.json
+cloudflared tunnel route dns sugarbar-mcp <host.example.com>
+echo "PUBLIC_URL=https://<host.example.com>" > ~/.config/sugarbar/server.env
+cd Server && docker compose --profile tunnel up -d --build
+```
+
+The compose `server` reads `~/.config/sugarbar/server.env` when it exists, so a rebuild from any checkout keeps `PUBLIC_URL`; without it OAuth is off and `/mcp` takes static tokens only. The `tunnel` service only starts with `--profile tunnel`; afterwards it restarts with Docker like the others. `tunnel.json` is the tunnel's secret: keep it out of the repository.
+
+**Add the connector** in claude.ai: Settings → Connectors → Add custom connector, URL `https://<host>/mcp`, leave the advanced settings alone (it detects "Use Claude's published identity"), then sign in with the account name and the owner password. The connector then shows up in the iPhone app and in Claude Code cloud sessions under the same Claude account.
+
+**When the Mac sleeps** the tunnel goes down and Claude reports the connector as unavailable until the Mac wakes; sign-ins survive. To keep it reachable on the charger: System Settings → Battery → Options → "Prevent automatic sleeping on power adapter when the display is off" (or `sudo pmset -c sleep 0`). Moving to a host later only means pointing `PUBLIC_URL` at it.
 
 ## Back up and restore
 

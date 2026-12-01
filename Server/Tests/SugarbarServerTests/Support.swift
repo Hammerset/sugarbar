@@ -21,8 +21,8 @@ func createAccount() async throws -> String {
     return String(output.split(separator: "\n").last!)
 }
 
-func withServer<Value>(_ test: @Sendable (any TestClientProtocol) async throws -> Value) async throws -> Value {
-    let app = try buildApplication(ServerConfiguration(databaseURL: testDatabaseURL), logger: testLogger)
+func withServer<Value>(oauth: OAuthConfiguration? = nil, _ test: @Sendable (any TestClientProtocol) async throws -> Value) async throws -> Value {
+    let app = try buildApplication(ServerConfiguration(databaseURL: testDatabaseURL, oauth: oauth), logger: testLogger)
     return try await app.test(.router, test)
 }
 
