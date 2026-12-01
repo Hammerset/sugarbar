@@ -11,6 +11,8 @@ public struct ServerConfiguration: Sendable {
     public var port: Int
     public var glooko: GlookoBridgeConfiguration
     public var oauth: OAuthConfiguration?
+    /// How many proxies in front of the server append to `X-Forwarded-For`; 0 trusts the header not at all.
+    public var trustedProxyHops = 0
 
     public init(databaseURL: String, host: String = "0.0.0.0", port: Int = 8080, glooko: GlookoBridgeConfiguration = .init(credentialsFile: nil), oauth: OAuthConfiguration? = nil) {
         self.databaseURL = databaseURL
@@ -40,6 +42,16 @@ public struct ServerConfiguration: Sendable {
             oauth.allowAccountTokens = environment["MCP_ACCOUNT_TOKENS"] == "allow"
             configuration.oauth = oauth
         }
+        let onCloudRun = !(environment["K_SERVICE"] ?? "").isEmpty
+        if onCloudRun, configuration.oauth == nil {
+            throw ConfigurationError.invalid("PUBLIC_URL must be set on Cloud Run: without it /mcp would take the never-expiring account tokens from the whole internet")
+        }
+        if let rawHops = environment["TRUSTED_PROXY_HOPS"], !rawHops.isEmpty {
+            guard let hops = Int(rawHops), (0...8).contains(hops) else { throw ConfigurationError.invalid("TRUSTED_PROXY_HOPS must be a number from 0 to 8") }
+            configuration.trustedProxyHops = hops
+        } else if onCloudRun {
+            configuration.trustedProxyHops = 1
+        }
         return configuration
     }
 }
@@ -67,10 +79,13 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     let limits = RateLimits(db: db)
     let oauth = configuration.oauth.map { OAuthStore(db: db, configuration: $0) }
     if let oauth {
-        OAuthRoutes(store: oauth, limits: limits).register(on: router)
+        let clients = ClientAddress(trustedProxyHops: configuration.trustedProxyHops)
+        OAuthRoutes(store: oauth, limits: limits, clients: clients).register(on: router.group().add(middleware: StrictTransportMiddleware()))
     }
 
-    let mcp = router.group("mcp").add(middleware: MCPGuardMiddleware(db: db, oauth: oauth, limits: limits))
+    let mcp = router.group("mcp")
+    if oauth != nil { mcp.add(middleware: StrictTransportMiddleware()) }
+    mcp.add(middleware: MCPGuardMiddleware(db: db, oauth: oauth, limits: limits))
     mcp.post { request, context in try await MCPTransport.post(request: request, context: context, db: db) }
     mcp.get { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
     mcp.delete { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }

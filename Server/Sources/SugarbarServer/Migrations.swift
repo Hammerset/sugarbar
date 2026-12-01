@@ -146,6 +146,17 @@ enum Migrations {
             )
             """,
         ]),
+        (6, [
+            "ALTER TABLE oauth_codes ADD COLUMN grant_id bigint REFERENCES oauth_grants(id) ON DELETE CASCADE",
+            "ALTER TABLE oauth_tokens ADD COLUMN successor_nonce text",
+            """
+            CREATE TABLE login_failures (
+                key text PRIMARY KEY,
+                failures integer NOT NULL,
+                last_at timestamptz NOT NULL
+            )
+            """,
+        ]),
     ]
 
     /// Applies pending migrations in one transaction; the advisory lock lets several

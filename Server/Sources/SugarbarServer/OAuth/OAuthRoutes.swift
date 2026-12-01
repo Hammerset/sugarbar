@@ -13,12 +13,13 @@ import PostgresNIO
 struct OAuthRoutes: Sendable {
     let store: OAuthStore
     let limits: RateLimits
+    let clients: ClientAddress
     var configuration: OAuthConfiguration { store.configuration }
 
     static let scope = "mcp"
     static let formLimit = 16 * 1024
 
-    func register(on router: Router<AppContext>) {
+    func register(on router: some RouterMethods<AppContext>) {
         router.get(".well-known/oauth-protected-resource/mcp") { _, _ in protectedResourceMetadata() }
         router.get(".well-known/oauth-protected-resource") { _, _ in protectedResourceMetadata() }
         router.get(".well-known/oauth-authorization-server") { _, _ in authorizationServerMetadata() }
@@ -94,7 +95,7 @@ struct OAuthRoutes: Sendable {
     }
 
     func authorizePage(request: Request, context: AppContext) async throws -> Response {
-        guard try await limits.allow("authorize", limit: configuration.limits.authorizePerMinute, per: .seconds(60), logger: context.logger) else {
+        guard try await allowAuthorize(request: request, context: context) else {
             return page(.tooManyRequests, message: "Too many requests. Try again in a minute.")
         }
         let parameters = Dictionary(request.uri.queryParameters.map { (String($0.key), String($0.value)) }, uniquingKeysWith: { first, _ in first })
@@ -106,7 +107,7 @@ struct OAuthRoutes: Sendable {
     }
 
     func authorizeSubmit(request: Request, context: AppContext) async throws -> Response {
-        guard try await limits.allow("authorize", limit: configuration.limits.authorizePerMinute, per: .seconds(60), logger: context.logger) else {
+        guard try await allowAuthorize(request: request, context: context) else {
             return page(.tooManyRequests, message: "Too many requests. Try again in a minute.")
         }
         let form = try await Self.form(request)
@@ -119,30 +120,28 @@ struct OAuthRoutes: Sendable {
         if form["decision"] == "deny" {
             return redirect(to: authorization.redirectURI, ["error": "access_denied", "state": authorization.state])
         }
-        let account = form["account"] ?? ""
-        let window = configuration.limits.loginFailureWindow
-        let accountKey = "login-failure:" + String(account.prefix(100))
-        let accountFailures = try await limits.count(accountKey, per: window, logger: context.logger)
-        let totalFailures = try await limits.count("login-failure", per: window, logger: context.logger)
-        if accountFailures >= configuration.limits.loginFailuresPerAccount || totalFailures >= configuration.limits.loginFailuresTotal {
+        let account = String((form["account"] ?? "").prefix(100))
+        let address = clients.key(request: request, context: context)
+        let loginKey = address + "|" + account
+        let backoff = RateLimits.LoginBackoff(
+            freeFailures: configuration.limits.loginFreeFailures, base: configuration.limits.loginBackoff, maximum: configuration.limits.loginBackoffMaximum
+        )
+        guard try await limits.reserveLoginAttempt(loginKey, backoff: backoff, logger: context.logger),
+              try await limits.allow("login:" + account, limit: configuration.limits.loginAttemptsPerAccount, per: configuration.limits.loginAttemptWindow, logger: context.logger)
+        else {
             context.logger.warning("sign-in refused: too many failed attempts")
-            return loginPage(authorization, parameters: form, error: "Too many failed sign-ins. Try again in 15 minutes.", status: .tooManyRequests)
+            return loginPage(authorization, parameters: form, error: "Too many failed sign-ins. Wait a while before trying again.", status: .tooManyRequests)
         }
-        let password = form["password"] ?? ""
         let stored = try await store.passwordHash(account: account, logger: context.logger)
-        let accepted: Bool
-        if let stored {
-            accepted = OwnerPassword.verify(password, against: stored.hash)
-        } else {
-            OwnerPassword.burn()
-            accepted = false
+        guard let accepted = await OwnerPassword.check(form["password"] ?? "", against: stored?.hash) else {
+            context.logger.warning("sign-in refused: too many password checks waiting")
+            return loginPage(authorization, parameters: form, error: "Sugarbar is busy. Try again in a moment.", status: .serviceUnavailable)
         }
         guard accepted, let stored else {
-            try await limits.record(accountKey, per: window, logger: context.logger)
-            try await limits.record("login-failure", per: window, logger: context.logger)
             context.logger.warning("sign-in failed")
             return loginPage(authorization, parameters: form, error: "Wrong account or password.", status: .unauthorized)
         }
+        try await limits.clearLoginFailures(loginKey, logger: context.logger)
         context.account.id = stored.accountId
         let code = try await store.createCode(
             accountId: stored.accountId, clientId: authorization.client.id,
@@ -153,8 +152,11 @@ struct OAuthRoutes: Sendable {
 
 
     func token(request: Request, context: AppContext) async throws -> Response {
-        guard try await limits.allow("token", limit: configuration.limits.tokenPerMinute, per: .seconds(60), logger: context.logger) else {
-            return tokenError(.tooManyRequests, "slow_down", "too many token requests")
+        let address = clients.key(request: request, context: context)
+        guard try await limits.allow("token:" + address, limit: configuration.limits.tokenPerMinute, per: .seconds(60), logger: context.logger) else {
+            var response = tokenError(.tooManyRequests, "slow_down", "too many token requests")
+            response.headers[.retryAfter] = "\(RateLimits.secondsLeft(in: .seconds(60)))"
+            return response
         }
         let form = try await Self.form(request)
         guard let client = OAuthClient.find(form["client_id"] ?? basicClientId(request)) else {
@@ -168,14 +170,12 @@ struct OAuthRoutes: Sendable {
             guard let code = form["code"], let verifier = form["code_verifier"], let redirectURI = form["redirect_uri"] else {
                 return tokenError(.badRequest, "invalid_request", "code, code_verifier and redirect_uri are required")
             }
-            guard let stored = try await store.takeCode(code, logger: context.logger),
-                  stored.expiresAt > Date(),
-                  stored.clientId == client.id,
-                  stored.redirectURI == redirectURI,
-                  Self.verifies(verifier: verifier, challenge: stored.codeChallenge)
-            else { return tokenError(.badRequest, "invalid_grant", "the code is invalid, expired or does not match") }
-            context.account.id = stored.accountId
-            return tokens(try await store.createGrant(accountId: stored.accountId, clientId: client.id, logger: context.logger))
+            let exchange = OAuthStore.CodeExchange(code: code, clientId: client.id, redirectURI: redirectURI, verifier: verifier)
+            guard let issued = try await store.exchange(exchange, logger: context.logger) else {
+                return tokenError(.badRequest, "invalid_grant", "the code is invalid, expired or does not match")
+            }
+            context.account.id = issued.accountId
+            return tokens(issued.tokens)
         case "refresh_token":
             guard let refreshToken = form["refresh_token"] else {
                 return tokenError(.badRequest, "invalid_request", "refresh_token is required")
@@ -187,6 +187,13 @@ struct OAuthRoutes: Sendable {
         default:
             return tokenError(.badRequest, "unsupported_grant_type", "only authorization_code and refresh_token")
         }
+    }
+
+    private func allowAuthorize(request: Request, context: AppContext) async throws -> Bool {
+        try await limits.allow(
+            "authorize:" + clients.key(request: request, context: context),
+            limit: configuration.limits.authorizePerMinute, per: .seconds(60), logger: context.logger
+        )
     }
 
     static func verifies(verifier: String, challenge: String) -> Bool {

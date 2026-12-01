@@ -12,10 +12,19 @@ public struct OAuthConfiguration: Sendable {
     public var allowAccountTokens = false
     public var limits = Limits()
 
+    /// A refresh retried this soon after its first use (a lost response) gets the same new pair.
+    public var refreshGraceWindow: TimeInterval = 30
+
+    /// Per client address, except `mcpPerMinute` (per token) and `loginAttemptsPerAccount` (all addresses).
     public struct Limits: Sendable {
-        public var loginFailuresPerAccount = 10
-        public var loginFailuresTotal = 50
-        public var loginFailureWindow: Duration = .seconds(15 * 60)
+        /// Failed sign-ins from one address for one account before each further try has to wait.
+        public var loginFreeFailures = 5
+        /// The wait doubles with every failure after that, up to `loginBackoffMaximum`.
+        public var loginBackoff: TimeInterval = 30
+        public var loginBackoffMaximum: TimeInterval = 3600
+        /// A ceiling against guessing from many addresses; high, because reaching it shuts the owner out too.
+        public var loginAttemptsPerAccount = 100
+        public var loginAttemptWindow: Duration = .seconds(15 * 60)
         public var authorizePerMinute = 60
         public var tokenPerMinute = 60
         public var mcpPerMinute = 600

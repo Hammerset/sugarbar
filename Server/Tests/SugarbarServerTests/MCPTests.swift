@@ -67,6 +67,25 @@ private typealias JSON = SugarbarServer.JSONValue
         }
     }
 
+    @Test func dateOnlyToCoversThatWholeDayAndAnEmptyRangeIsRefused() async throws {
+        let token = try await createAccount()
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let yesterday = utc.startOfDay(for: Date()).addingTimeInterval(-86400)
+        let day = LocalClock(timeZone: .gmt).format(yesterday, "yyyy-MM-dd")
+        try await withServer { client in
+            let readings = [10 * 3600, 23.5 * 3600, 24.5 * 3600].map { ["t": yesterday.timeIntervalSince1970 + $0, "v": 6.0, "trend": 3] }
+            _ = try await client.decode(Stored.self, .post, "/v1/readings", token: token, json: ["readings": readings])
+
+            let oneDay = try await client.tool(token: token, "get_glucose", ["from": .string(day), "to": .string(day), "time_zone": .string("UTC")])
+            #expect(oneDay.contains("2 Readings"))
+            let empty = try await client.tool(token: token, "get_glucose", ["from": .string(day + "T10:00"), "to": .string(day + "T10:00"), "time_zone": .string("UTC")])
+            #expect(empty == "from must be before to")
+            let huge = try await client.tool(token: token, "get_glucose", ["from": .string(day), "to": .string(day), "resolution_minutes": .double(1e19)])
+            #expect(huge == "resolution_minutes must be between 0 and 1440")
+        }
+    }
+
     @Test func mealWrittenOverMCPReachesOtherDevicesThroughSync() async throws {
         let token = try await createAccount()
         try await withServer { client in

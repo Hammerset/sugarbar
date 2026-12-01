@@ -47,9 +47,10 @@ struct ToolArguments: Sendable {
         return fallback.flatMap(TimeZone.init(identifier:)) ?? .current
     }
 
-    /// `from`/`to`, else the `hours` (or `defaultHours`) before `to`.
+    /// `from`/`to`, else the `hours` (or `defaultHours`) before `to`. A date-only `to` covers that whole local day.
     func range(in clock: LocalClock, now: Date, defaultHours: Double, maximumDays: Double = 90) throws -> ClosedRange<Date> {
-        let to = try date("to", in: clock) ?? now
+        var to = try date("to", in: clock) ?? now
+        if let text = try string("to"), let day = clock.parseDay(text) { to = clock.dayAfter(day) }
         let from: Date
         if let start = try date("from", in: clock) {
             from = start
@@ -58,7 +59,7 @@ struct ToolArguments: Sendable {
             guard hours > 0 else { throw ToolError("hours must be positive") }
             from = to.addingTimeInterval(-hours * 3600)
         }
-        guard from <= to else { throw ToolError("from must be before to") }
+        guard from < to else { throw ToolError("from must be before to") }
         guard to.timeIntervalSince(from) <= maximumDays * 86400 else { throw ToolError("the range can be at most \(Int(maximumDays)) days") }
         return from...to
     }
@@ -77,6 +78,17 @@ struct LocalClock: Sendable {
             if let date = formatter(pattern).date(from: trimmed) { return date }
         }
         return nil
+    }
+
+    /// The local midnight a date-only text names.
+    func parseDay(_ text: String) -> Date? {
+        formatter("yyyy-MM-dd").date(from: text.trimmingCharacters(in: .whitespaces))
+    }
+
+    func dayAfter(_ midnight: Date) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight.addingTimeInterval(86400)
     }
 
     func format(_ date: Date, _ pattern: String = "yyyy-MM-dd HH:mm") -> String {
