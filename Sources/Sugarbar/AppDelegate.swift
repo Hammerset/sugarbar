@@ -6,10 +6,13 @@ import SugarbarUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItemController: StatusItemController?
     private let storage = MacStorage.prepare()
-    private lazy var model = BarViewModel(
+    private lazy var model = GlucoseModel(
+        platform: .init(signedOutMessage: "Open Settings to sign in", pollsWhileSignedOut: true),
         settingsStore: storage.settings,
         mealStore: storage.meals,
-        historyStore: storage.history
+        historyStore: storage.history,
+        storageGate: storage.gate,
+        alerter: GlucoseAlerter(allowsTimeSensitive: false)
     )
     private let launchAtLogin = SMAppServiceLaunchAtLogin()
     private let settingsWindow = ManagedWindow(title: "Sugarbar Settings")
@@ -66,6 +69,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            name: NSWorkspace.didWakeNotification, object: nil)
     }
 
-    @objc private func systemWillSleep() { model.pause() }
-    @objc private func systemDidWake() { model.resume() }
+    @objc private func systemWillSleep() { model.stop() }
+    @objc private func systemDidWake() { model.start() }
 }

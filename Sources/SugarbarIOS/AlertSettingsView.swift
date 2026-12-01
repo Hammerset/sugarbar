@@ -3,12 +3,12 @@ import SugarbarCore
 import SugarbarUI
 
 struct AlertSettingsView: View {
-    private let settingsStore: SettingsStore
+    let model: GlucoseViewModel
     @State private var alerts: AlertSettings
 
-    init(settingsStore: SettingsStore = IOSStorage.gated.settings) {
-        self.settingsStore = settingsStore
-        _alerts = State(initialValue: settingsStore.load().alerts)
+    init(model: GlucoseViewModel) {
+        self.model = model
+        _alerts = State(initialValue: model.settings.alerts)
     }
 
     var body: some View {
@@ -22,9 +22,7 @@ struct AlertSettingsView: View {
         .navigationTitle("Alerts")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: alerts) { _, newValue in
-            var updated = settingsStore.load()
-            updated.alerts = newValue
-            settingsStore.save(updated)
+            model.updateSettings { $0.alerts = newValue }
         }
     }
 }

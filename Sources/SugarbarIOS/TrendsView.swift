@@ -95,7 +95,7 @@ struct TrendsView: View {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                 }
             }
-            .sheet(isPresented: $showSettings, onDismiss: model.reloadSettings) {
+            .sheet(isPresented: $showSettings) {
                 SettingsScreen(model: model)
             }
             .sheet(isPresented: $showDoseLog) {

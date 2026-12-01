@@ -1,7 +1,8 @@
 import SwiftUI
+import SugarbarUI
 
 struct BarLabel: View {
-    let model: BarViewModel
+    let model: GlucoseModel
 
     var body: some View {
         let content = model.content

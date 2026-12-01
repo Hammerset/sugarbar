@@ -3,14 +3,14 @@ import SugarbarCore
 import SugarbarUI
 
 struct DosingSettingsView: View {
-    let store: SettingsStore
+    let model: GlucoseViewModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var dosing: DosingSettings
 
-    init(store: SettingsStore = IOSStorage.gated.settings) {
-        self.store = store
-        _dosing = State(initialValue: store.load().dosing)
+    init(model: GlucoseViewModel) {
+        self.model = model
+        _dosing = State(initialValue: model.settings.dosing)
     }
 
     var body: some View {
@@ -30,9 +30,8 @@ struct DosingSettingsView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
-                    var settings = store.load()
-                    settings.dosing = dosing
-                    store.save(settings)
+                    let dosing = dosing
+                    model.updateSettings { $0.dosing = dosing }
                     dismiss()
                 }
             }

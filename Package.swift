@@ -12,5 +12,6 @@ let package = Package(
         .target(name: "SugarbarCore"),
         .target(name: "SugarbarUI", dependencies: ["SugarbarCore"]),
         .testTarget(name: "SugarbarCoreTests", dependencies: ["SugarbarCore"]),
+        .testTarget(name: "SugarbarUITests", dependencies: ["SugarbarCore", "SugarbarUI"]),
     ]
 )

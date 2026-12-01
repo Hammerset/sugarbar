@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SugarbarUI
 
 @MainActor
 final class StatusItemController: NSObject {
@@ -8,7 +9,7 @@ final class StatusItemController: NSObject {
     private let hosting: NSHostingController<PanelView>
 
     init(
-        model: BarViewModel,
+        model: GlucoseModel,
         onLogMeal: @escaping () -> Void,
         onPlanMeal: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void

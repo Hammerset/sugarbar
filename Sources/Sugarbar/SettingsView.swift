@@ -1,8 +1,9 @@
 import SwiftUI
 import SugarbarCore
+import SugarbarUI
 
 struct SettingsView: View {
-    let model: BarViewModel
+    let model: GlucoseModel
     let launchAtLogin: LaunchAtLoginControlling
 
     @State private var isSignedIn: Bool
@@ -19,11 +20,10 @@ struct SettingsView: View {
     @State private var selectedPatientId: String
     @State private var launchEnabled: Bool
     @State private var thresholdError: String?
-    @State private var connectionError: String?
     @State private var didSave = false
     @State private var tab = SettingsTab.glucose
 
-    init(model: BarViewModel, launchAtLogin: LaunchAtLoginControlling) {
+    init(model: GlucoseModel, launchAtLogin: LaunchAtLoginControlling) {
         self.model = model
         self.launchAtLogin = launchAtLogin
         let settings = model.settings
@@ -75,9 +75,6 @@ struct SettingsView: View {
         }
         .frame(width: 520)
         .frame(minHeight: 420, idealHeight: 760)
-        .task {
-            if isSignedIn, model.availableConnections.isEmpty { await loadConnections() }
-        }
     }
 
     private var accountSection: some View {
@@ -95,37 +92,23 @@ struct SettingsView: View {
                 SecureField("Password", text: $password)
                     .textContentType(.password)
                 Button("Sign In") {
-                    model.saveCredentials(Credentials(email: email, password: password))
+                    model.signIn(Credentials(email: email, password: password))
                     isSignedIn = true
                     password = ""
-                    Task { await loadConnections() }
                 }
                 .disabled(email.isEmpty || password.isEmpty)
             }
         }
     }
 
-    @ViewBuilder
     private var sensorSection: some View {
         Section("Sensor") {
-            if model.availableConnections.count > 1 {
-                Picker("Following", selection: $selectedPatientId) {
-                    Text("Automatic").tag("")
-                    ForEach(model.availableConnections, id: \.patientId) { connection in
-                        Text(connection.displayName).tag(connection.patientId)
-                    }
-                }
-            } else if let only = model.availableConnections.first {
-                LabeledContent("Following", value: only.displayName)
-            } else {
-                Text(isSignedIn ? "No connections loaded yet." : "Sign in to load sensor connections.")
-                    .foregroundStyle(.secondary)
-            }
-            Button("Reload Connections") { Task { await loadConnections() } }
-                .disabled(!isSignedIn)
-            if let connectionError {
-                Text(connectionError).font(.caption).foregroundStyle(.red)
-            }
+            ConnectionRows(
+                connections: model.availableConnections,
+                selectedPatientId: $selectedPatientId,
+                isSignedIn: isSignedIn,
+                load: { try await model.loadConnections() }
+            )
         }
     }
 
@@ -147,7 +130,7 @@ struct SettingsView: View {
                 SecureField("Password", text: $glookoPassword)
                     .textContentType(.password)
                 Button("Sign In") {
-                    model.saveGlookoCredentials(Credentials(email: glookoEmail, password: glookoPassword))
+                    model.signInGlooko(Credentials(email: glookoEmail, password: glookoPassword))
                     isGlookoSignedIn = true
                     glookoPassword = ""
                 }
@@ -242,22 +225,14 @@ struct SettingsView: View {
             return
         }
         thresholdError = nil
-        var updated = model.settings
-        updated.thresholds = thresholds
-        updated.pollCadence = cadence
-        updated.selectedPatientId = selectedPatientId.isEmpty ? nil : selectedPatientId
-        model.applySettings(updated)
-        didSave = true
-    }
-
-    private func loadConnections() async {
-        connectionError = nil
-        do {
-            _ = try await model.loadConnections()
-        } catch {
-            logDiagnostic("loadConnections", error)
-            connectionError = error.sugarbarMessage
+        let cadence = cadence
+        let patientId = selectedPatientId.isEmpty ? nil : selectedPatientId
+        model.updateSettings {
+            $0.thresholds = thresholds
+            $0.pollCadence = cadence
+            $0.selectedPatientId = patientId
         }
+        didSave = true
     }
 }
 
@@ -270,12 +245,5 @@ private enum SettingsTab: CaseIterable {
         case .insulin: "Insulin & Meals"
         case .accounts: "Accounts & Sync"
         }
-    }
-}
-
-private extension Connection {
-    var displayName: String {
-        let name = "\(firstName) \(lastName)".trimmingCharacters(in: .whitespaces)
-        return name.isEmpty ? patientId : name
     }
 }

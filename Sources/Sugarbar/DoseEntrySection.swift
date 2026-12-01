@@ -3,7 +3,7 @@ import SugarbarCore
 import SugarbarUI
 
 struct DoseEntrySection: View {
-    let model: BarViewModel
+    let model: GlucoseModel
     @Binding var isPresented: Bool
     @State private var draft = DoseDraft()
 

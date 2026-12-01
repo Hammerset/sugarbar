@@ -3,10 +3,10 @@ import SugarbarCore
 import SugarbarUI
 
 struct AlertsSection: View {
-    let model: BarViewModel
+    let model: GlucoseModel
     @State private var alerts: AlertSettings
 
-    init(model: BarViewModel) {
+    init(model: GlucoseModel) {
         self.model = model
         _alerts = State(initialValue: model.settings.alerts)
     }
@@ -22,9 +22,7 @@ struct AlertsSection: View {
                 .foregroundStyle(.secondary)
         }
         .onChange(of: alerts) { _, newValue in
-            var updated = model.settings
-            updated.alerts = newValue
-            model.applySettings(updated)
+            model.updateSettings { $0.alerts = newValue }
         }
     }
 }

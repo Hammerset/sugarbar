@@ -105,6 +105,8 @@ To log meals, tap **Log Meal** on the Trends screen. The first meal save asks fo
 
 The app polls continuously while in the foreground; it signs in with its own LibreLinkUp credentials (Keychain is app-private, per target) and, on each successful poll, writes the shared App Group snapshot and asks WidgetKit to reload, feeding the Home Screen / Lock Screen widget. In the background it also registers a `BGAppRefreshTask` to top up the snapshot between foreground sessions — iOS gives no guaranteed cadence for this, so treat it as a best-effort bonus, not a reliable refresh (see #27, #31).
 
+The poll interval is fixed at one minute on iOS and has no setting: iOS decides when background refreshes run, so a setting would promise a cadence the phone can't keep.
+
 ## Alerts
 
 Off by default. Turn them on in **Settings → Alerts** (Mac) or the bell button on the Trends screen (iOS); the first time asks for notification permission. Lows (urgent low and low) are on once alerts are enabled; highs are opt-in per level.

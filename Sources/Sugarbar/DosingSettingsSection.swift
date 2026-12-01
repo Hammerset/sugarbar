@@ -3,10 +3,10 @@ import SugarbarCore
 import SugarbarUI
 
 struct DosingSettingsSection: View {
-    let model: BarViewModel
+    let model: GlucoseModel
     @State private var dosing: DosingSettings
 
-    init(model: BarViewModel) {
+    init(model: GlucoseModel) {
         self.model = model
         _dosing = State(initialValue: model.settings.dosing)
     }
@@ -22,9 +22,7 @@ struct DosingSettingsSection: View {
                 .foregroundStyle(.secondary)
         }
         .onChange(of: dosing) { _, newValue in
-            var updated = model.settings
-            updated.dosing = newValue
-            model.applySettings(updated)
+            model.updateSettings { $0.dosing = newValue }
         }
     }
 }

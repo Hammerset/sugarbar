@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct SugarbarIOSApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var model = GlucoseViewModel()
+    private let model = GlucoseViewModel.shared
 
     var body: some Scene {
         WindowGroup {
