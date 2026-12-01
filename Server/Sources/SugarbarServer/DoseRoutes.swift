@@ -27,9 +27,11 @@ enum Doses {
     static func upload(request: Request, context: AppContext, db: PostgresClient) async throws -> StoredResponse {
         let accountId = try context.accountId
         let body = try await request.decode(as: DosesUpload.self, context: context)
+        let times = EventTime.plausible()
         var latest: [String: Dose] = [:]
         for (index, dose) in body.doses.enumerated() {
             guard !dose.id.isEmpty else { throw APIError.badRequest("doses.\(index).id must not be empty") }
+            guard times.contains(dose.t) else { throw APIError.badRequest("doses.\(index).t must be epoch seconds between 2000 and tomorrow") }
             guard dose.payload.isObject else { throw APIError.badRequest("doses.\(index).payload must be an object") }
             latest[dose.id] = dose
         }

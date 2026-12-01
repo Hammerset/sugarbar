@@ -59,7 +59,9 @@ struct RPCError: Error {
 /// refuses every request with an `Origin` (DNS rebinding, as the transport spec requires). On a
 /// public URL it takes OAuth access tokens only, unless account tokens are allowed explicitly,
 /// lets Claude's origins through, and the 401 challenge points at the protected resource
-/// metadata where Claude starts its sign-in.
+/// metadata where Claude starts its sign-in. Requests are counted per token and only once the
+/// token is known to be good, so nobody without one can use up the owner's allowance; a request
+/// without a token is turned away before the database is asked anything.
 struct MCPGuardMiddleware: RouterMiddleware {
     let db: PostgresClient
     let oauth: OAuthStore?
@@ -72,9 +74,6 @@ struct MCPGuardMiddleware: RouterMiddleware {
             context.logger.warning("mcp request refused by origin", metadata: ["origin": "\(origin.prefix(100))"])
             throw APIError(.forbidden, "requests from browsers are not accepted")
         }
-        if let oauth, !(try await limits.allow("mcp", limit: oauth.configuration.limits.mcpPerMinute, per: .seconds(60), logger: context.logger)) {
-            throw APIError(.tooManyRequests, "too many requests")
-        }
         guard let token = bearerToken(request) else { return try challenge(request: request, context: context, error: nil) }
         if let oauth, let accountId = try await oauth.account(forAccessToken: token, logger: context.logger) {
             context.account.id = accountId
@@ -83,7 +82,16 @@ struct MCPGuardMiddleware: RouterMiddleware {
         } else {
             return try challenge(request: request, context: context, error: "invalid_token")
         }
+        guard try await limits.allow("mcp:" + Tokens.hash(token), limit: requestsPerMinute, per: .seconds(60), logger: context.logger) else {
+            var response = try APIError(.tooManyRequests, "too many requests").response(from: request, context: context)
+            response.headers[.retryAfter] = "\(RateLimits.secondsLeft(in: .seconds(60)))"
+            return response
+        }
         return try await next(request, context)
+    }
+
+    private var requestsPerMinute: Int {
+        (oauth?.configuration.limits ?? OAuthConfiguration.Limits()).mcpPerMinute
     }
 
     private func allows(origin: String) -> Bool {
@@ -121,5 +129,16 @@ extension JSONValue {
     var objectValue: [String: JSONValue]? {
         if case .object(let value) = self { return value }
         return nil
+    }
+}
+
+/// The platform terminates TLS, so the header is only sent when the server knows it is behind HTTPS.
+struct StrictTransportMiddleware: RouterMiddleware {
+    static let header = HTTPField.Name("Strict-Transport-Security")!
+
+    func handle(_ request: Request, context: AppContext, next: (Request, AppContext) async throws -> Response) async throws -> Response {
+        var response = try await next(request, context)
+        response.headers[Self.header] = "max-age=31536000"
+        return response
     }
 }

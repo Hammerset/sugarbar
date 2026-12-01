@@ -51,9 +51,19 @@ struct PageQuery {
     }
 }
 
+enum EventTime {
+    static let earliest: Int64 = 946_684_800
+
+    /// Epoch seconds from 2000 to a day ahead, which leaves room for a device clock that runs fast.
+    static func plausible(now: Date = Date()) -> ClosedRange<Int64> {
+        earliest...Int64(now.timeIntervalSince1970) + 86400
+    }
+}
+
 enum Readings {
     static let dedupWindow: Int64 = 30
     static let readingsLock: Int32 = 2
+    static let plausibleValues = 1.0...35.0
 
     /// Keeps each incoming Reading (oldest first) unless one already stored, or one kept
     /// earlier in this batch, lies within 30 s of it. `stored` must be sorted ascending.
@@ -75,8 +85,11 @@ enum Readings {
         let accountId = try context.accountId
         let body = try await request.decode(as: ReadingsUpload.self, context: context)
         guard !body.readings.isEmpty else { return StoredResponse(stored: 0) }
-        guard body.readings.allSatisfy({ $0.v.isFinite && $0.t >= 0 }) else {
-            throw APIError.badRequest("readings need t >= 0 and a finite v")
+        let times = EventTime.plausible()
+        for (index, reading) in body.readings.enumerated() {
+            guard times.contains(reading.t) else { throw APIError.badRequest("readings.\(index).t must be epoch seconds between 2000 and tomorrow") }
+            guard plausibleValues.contains(reading.v) else { throw APIError.badRequest("readings.\(index).v must be mmol/L between 1 and 35") }
+            guard (0...5).contains(reading.trend) else { throw APIError.badRequest("readings.\(index).trend must be between 0 and 5") }
         }
         let low = body.readings.map(\.t).min()! - dedupWindow
         let high = body.readings.map(\.t).max()! + dedupWindow

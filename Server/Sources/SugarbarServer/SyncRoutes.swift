@@ -34,12 +34,19 @@ struct SyncResponse: ResponseEncodable {
 
 enum Sync {
     static let pageSize = 500
+    /// A later `updatedAt` would win against every normal edit until real time caught up.
+    static let clockTolerance: TimeInterval = 5 * 60
+    /// The kinds the apps write; `glookoStatus` and `glookoBridge` are the server's own.
+    static let kinds: Set<String> = [
+        "meal", "manualDose", "thresholds", "therapy", "dosing", "alerts", "therapyLearning", "historyUpload", "glookoSettings",
+    ]
 
     static func handle(request: Request, context: AppContext, db: PostgresClient) async throws -> SyncResponse {
         let accountId = try context.accountId
         let body = try await request.decode(as: SyncRequest.self, context: context)
         guard body.cursor >= 0 else { throw APIError.badRequest("cursor must not be negative") }
 
+        let latest = Date().addingTimeInterval(clockTolerance)
         var batch = RecordBatch()
         for (index, change) in body.changes.enumerated() {
             guard !change.kind.isEmpty, !change.id.isEmpty else {
@@ -47,6 +54,10 @@ enum Sync {
             }
             guard let updatedAt = Timestamps.parse(change.updatedAt) else {
                 throw APIError.badRequest("changes.\(index).updatedAt is not an ISO 8601 timestamp")
+            }
+            guard kinds.contains(change.kind) else { throw APIError.badRequest("changes.\(index).kind \(change.kind.prefix(40)) is not a kind this server stores") }
+            guard updatedAt <= latest else {
+                throw APIError.badRequest("changes.\(index).updatedAt is more than \(Int(clockTolerance / 60)) minutes ahead of the server's clock; check this device's date and time")
             }
             try batch.append(kind: change.kind, id: change.id, updatedAt: updatedAt, deleted: change.deleted, payload: change.payload ?? .object([:]))
         }

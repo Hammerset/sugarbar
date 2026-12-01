@@ -7,7 +7,8 @@ import Testing
 @testable import SugarbarServer
 
 final class TestClock: Sendable {
-    private let value = Mutex(Date())
+    private let value: Mutex<Date>
+    init(_ start: Date = Date()) { value = Mutex(start) }
     var now: Date { value.withLock { $0 } }
     func advance(_ seconds: TimeInterval) { value.withLock { $0 = $0.addingTimeInterval(seconds) } }
 }
@@ -265,7 +266,8 @@ extension TestClientProtocol {
 
     @Test func anUnexpectedAnswerPausesSendingUntilTheToggleChanges() async throws {
         let fake = FakeGlooko()
-        let clock = TestClock()
+        // Sync refuses an `updatedAt` ahead of the real clock, and this test advances by hours.
+        let clock = TestClock(Date().addingTimeInterval(-3 * 3600))
         try await withBridge(fake, clock: clock) { run, account, client in
             let id = UUID()
             await fake.configure { $0.writeOverride = (200, #"{"something":"new"}"#) }

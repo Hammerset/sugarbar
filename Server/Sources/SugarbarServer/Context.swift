@@ -8,9 +8,11 @@ public struct AppContext: RequestContext {
     public var coreContext: CoreRequestContextStorage
     /// Shared with the outer logging middleware, which sees only its own copy of the context.
     let account = AccountSlot()
+    let peerAddress: String?
 
     public init(source: ApplicationRequestContextSource) {
         self.coreContext = .init(source: source)
+        self.peerAddress = source.channel.remoteAddress?.ipAddress
     }
 
     public var maxUploadSize: Int { 2 * 1024 * 1024 }

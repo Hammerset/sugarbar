@@ -1,11 +1,24 @@
 import Crypto
 import CryptoExtras
 import Foundation
+import Synchronization
 
 /// scrypt with N=2^15, r=8, p=1 (32 MiB, about 0.1 s): the parameters travel with the hash so
 /// they can be raised later without invalidating stored passwords.
 enum OwnerPassword {
     static let minimumLength = 12
+    static let checks = PasswordChecks(concurrent: 2, waiting: 30)
+
+    /// False for a wrong password or an unknown account, nil when too many checks are already queued.
+    static func check(_ password: String, against stored: String?) async -> Bool? {
+        await checks.run {
+            guard let stored else {
+                burn()
+                return false
+            }
+            return verify(password, against: stored)
+        }
+    }
 
     static func hash(_ password: String, logN: Int = 15) throws -> String {
         let salt = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
@@ -35,6 +48,33 @@ enum OwnerPassword {
             rounds: 1 << logN, blockSize: r, parallelism: p, maxMemory: 256 * 1024 * 1024
         )
         return key.withUnsafeBytes { Data($0) }
+    }
+}
+
+/// scrypt holds 32 MiB and a core for about 0.1 s, and it blocks its thread: a few at a time on
+/// threads of their own, so a burst of sign-ins can neither exhaust memory nor stall other requests.
+final class PasswordChecks: Sendable {
+    private let queue: OperationQueue
+    private let limit: Int
+    private let pending = Mutex(0)
+
+    init(concurrent: Int, waiting: Int) {
+        queue = OperationQueue()
+        queue.maxConcurrentOperationCount = concurrent
+        limit = concurrent + waiting
+    }
+
+    func run<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value? {
+        let admitted = pending.withLock { pending in
+            guard pending < limit else { return false }
+            pending += 1
+            return true
+        }
+        guard admitted else { return nil }
+        defer { pending.withLock { $0 -= 1 } }
+        return await withCheckedContinuation { continuation in
+            queue.addOperation { continuation.resume(returning: work()) }
+        }
     }
 }
 

@@ -10,8 +10,8 @@ enum MCPTools {
 
     static func rangeProperties(defaultHours: Int) -> [String: JSONValue] {
         timeZoneProperty.merging([
-            "from": Schema.string("Start, ISO 8601 (2026-12-01T06:00, with or without offset) or a date. Defaults to `hours` before `to`."),
-            "to": Schema.string("End, ISO 8601 or a date. Defaults to now."),
+            "from": Schema.string("Start, ISO 8601 (2026-12-01T06:00, with or without offset) or a date (its start). Defaults to `hours` before `to`."),
+            "to": Schema.string("End, ISO 8601 or a date; a date alone means the end of that day. Defaults to now."),
             "hours": Schema.number("Length of the range when `from` is not given. Default \(defaultHours)."),
         ]) { $1 }
     }
@@ -78,8 +78,9 @@ enum MCPTools {
         let readings = try await tool.data.readings(in: range)
         guard let latest = readings.last else { return "No glucose Readings \(clock.rangeLabel(range))." }
         let span = range.upperBound.timeIntervalSince(range.lowerBound)
-        let resolution = Int(try arguments.number("resolution_minutes") ?? (span <= 12 * 3600 ? 5 : span <= 3 * 86400 ? 15 : 60))
-        guard resolution >= 0 else { throw ToolError("resolution_minutes must not be negative") }
+        let requested = try arguments.number("resolution_minutes") ?? (span <= 12 * 3600 ? 5 : span <= 3 * 86400 ? 15 : 60)
+        guard (0...1440).contains(requested) else { throw ToolError("resolution_minutes must be between 0 and 1440") }
+        let resolution = Int(requested)
 
         var lines = ["Glucose in mmol/L, \(clock.rangeLabel(range)): \(readings.count) Readings."]
         lines.append(statsLine(readings, thresholds: thresholds, clock: clock))

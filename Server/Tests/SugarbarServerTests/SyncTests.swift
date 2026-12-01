@@ -26,6 +26,24 @@ import Testing
         }
     }
 
+    @Test func unknownKindsAndTimestampsFromTheFutureAreRefused() async throws {
+        let token = try await createAccount()
+        try await withServer { client in
+            let now = Date()
+            let refused = [
+                Change(kind: "glookoStatus", id: "meal/m1", updatedAt: Timestamps.format(now)),
+                Change(id: "m1", updatedAt: Timestamps.format(now.addingTimeInterval(3600))),
+                Change(id: "m1", updatedAt: "9999-12-31T23:59:59Z"),
+            ]
+            for change in refused {
+                let response = try await client.send(.post, "/v1/sync", token: token, json: SyncBody(deviceId: "test", cursor: 0, changes: [change]))
+                #expect(response.status == .badRequest, "\(change.kind) \(change.updatedAt)")
+            }
+            _ = try await client.sync(token: token, changes: [Change(id: "m1", updatedAt: Timestamps.format(now.addingTimeInterval(60)))])
+            #expect(try await client.syncAll(token: token).map(\.id) == ["m1"])
+        }
+    }
+
     @Test func latestEditWinsAndEqualTimestampsKeepTheStoredRecord() async throws {
         let token = try await createAccount()
         try await withServer { client in
@@ -95,7 +113,7 @@ import Testing
         try await withServer { client in
             _ = try await client.sync(token: alice, changes: [Change(kind: "therapy", id: "default", updatedAt: iso(0), payload: .object(["isf": .double(2.5)]))])
             _ = try await client.sync(token: bob, changes: [Change(kind: "therapy", id: "default", updatedAt: iso(-100), payload: .object(["isf": .double(3)]))])
-            _ = try await client.decode(Stored.self, .post, "/v1/readings", token: alice, json: ["readings": [["t": 1000, "v": 6.4, "trend": 3]]])
+            _ = try await client.decode(Stored.self, .post, "/v1/readings", token: alice, json: ["readings": [["t": 1_700_000_000, "v": 6.4, "trend": 3]]])
 
             #expect(try await client.syncAll(token: alice).map(\.payload) == [.object(["isf": .double(2.5)])])
             #expect(try await client.syncAll(token: bob).map(\.payload) == [.object(["isf": .int(3)])])
