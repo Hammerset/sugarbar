@@ -78,6 +78,9 @@ private func input(
         #expect(suggestDose(input(sensorActivation: now.addingTimeInterval(-10 * 60))) == .withheld([.sensorWarmingUp]))
         #expect(suggestDose(input(glucose: nil, sensorActivation: now.addingTimeInterval(-10 * 60))) == .withheld([.sensorWarmingUp]))
         #expect(suggestDose(input(glucose: 28)) == .withheld([.outsideSensorRange]))
+        var lowestOnSensor = input(glucose: 2.2)
+        lowestOnSensor.thresholds = Thresholds(urgentLow: 1.5, low: 2.0, high: 10, urgentHigh: 13.9)
+        #expect(suggestDose(lowestOnSensor) == .withheld([.outsideSensorRange]))
         #expect(suggestDose(input(onBoard: nil)) == .withheld([.insulinOnBoardUnknown]))
     }
 

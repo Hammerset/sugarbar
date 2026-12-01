@@ -18,6 +18,7 @@ final class BarViewModel {
     private(set) var therapyEstimate: TherapyEstimate?
     private(set) var forecastReview: ForecastReview?
     private(set) var isEstimatingTherapy = false
+    private var therapyChangedWhileEstimating = false
     private(set) var calibration: CalibrationReport?
     private(set) var versionScores: [UUID: ForecastScorecard] = [:]
     private(set) var isCalibrating = false
@@ -249,7 +250,10 @@ final class BarViewModel {
     }
 
     func recomputeTherapyEstimate() {
-        guard !isEstimatingTherapy else { return }
+        guard !isEstimatingTherapy else {
+            therapyChangedWhileEstimating = true
+            return
+        }
         isEstimatingTherapy = true
         let history = historyStore
         let meals = mealStore.load()
@@ -263,6 +267,10 @@ final class BarViewModel {
                 )
             }.value
             isEstimatingTherapy = false
+            if therapyChangedWhileEstimating {
+                therapyChangedWhileEstimating = false
+                recomputeTherapyEstimate()
+            }
         }
     }
 
@@ -305,6 +313,7 @@ final class BarViewModel {
     func approveCalibration(_ proposal: CalibrationProposal) {
         applySettings(settings.approving(proposal, at: Date()))
         recalibrate()
+        recomputeTherapyEstimate()
     }
 
     func rejectCalibration(_ proposal: CalibrationProposal) {
@@ -314,6 +323,7 @@ final class BarViewModel {
     func rollBack(to version: TherapyVersion) {
         applySettings(settings.rollingBack(to: version, at: Date()))
         recalibrate()
+        recomputeTherapyEstimate()
     }
 
     func setExcludedDay(_ day: String, reason: ExcludedDay.Reason?) {

@@ -173,6 +173,8 @@ public func suggestDose(_ input: DoseSuggestionInput) -> DoseSuggestion {
             reasons.append(.outsideSensorRange)
         } else if latest.value < input.thresholds.low {
             reasons = [.glucoseLow]
+        } else if latest.outOfRange != nil {
+            reasons.append(.outsideSensorRange)
         }
     } else {
         reasons.append(warmUpRemaining(activatedAt: input.sensorActivation, now: input.now) != nil ? .sensorWarmingUp : .noReading)

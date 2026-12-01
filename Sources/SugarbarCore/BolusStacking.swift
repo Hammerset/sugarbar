@@ -17,7 +17,7 @@ public struct StackingWarning: Equatable, Sendable {
     public let remainingEffect: Double?
     /// The same including the Bolus being entered.
     public let effectWithDose: Double?
-    /// Grams of eaten Meals not yet absorbed when the new Bolus is given.
+    /// Grams not yet absorbed when the new Bolus is given, of eaten Meals and Meal Plans whose time has come.
     public let carbsOnBoard: Double
     /// mmol/L those carbs are still to raise glucose by; nil without insulin sensitivity or carb ratio.
     public let remainingCarbEffect: Double?
@@ -33,7 +33,8 @@ public let stackingGroupWindow: TimeInterval = 15 * 60
 
 /// Nil for Basal, or when Insulin on Board is at or below the setting and the previous Bolus
 /// is at least the stacking interval before `timestamp`. `doses` must not include the one being entered.
-/// Carbs absorb as in the Forecast but without its retrospective slow-down, which needs the recent Readings' fit.
+/// Carbs absorb as in the Forecast but without its retrospective slow-down, which needs the recent Readings' fit;
+/// a Meal Plan still ahead of `timestamp` is not counted, so carbs nobody has eaten never hide a low.
 public func stackingWarning(
     units: Double,
     kind: InsulinKind,
@@ -64,7 +65,7 @@ public func stackingWarning(
     let effectWithDose = sensitivity.map { (onBoard + max(0, units)) * $0 }
     let carbRatio = therapy.carbRatio.flatMap { TherapySettings.carbRatioRange.contains($0) ? $0 : nil }
     let carbsOnBoard = meals
-        .filter { $0.isEaten && $0.timestamp <= timestamp }
+        .filter { $0.countsAsEaten(at: timestamp) }
         .reduce(0) { $0 + $1.carbsGrams - $1.carbsAbsorbed(at: timestamp, therapy: timing) }
     let carbEffect = sensitivity.flatMap { isf in carbRatio.map { carbsOnBoard * isf / $0 } }
     let fresh = latest.flatMap { !$0.isStale(at: now) && $0.outOfRange == nil ? $0 : nil }

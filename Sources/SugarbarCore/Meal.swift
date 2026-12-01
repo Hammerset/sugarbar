@@ -176,10 +176,17 @@ public func plannedMeals(_ meals: [Meal]) -> [Meal] {
 /// How long after its time a Meal Plan still counts; older plans were most likely never eaten.
 public let mealPlanLifetime: TimeInterval = 6 * 3600
 
+public extension Meal {
+    /// Its carbs count at `date`: an eaten Meal from its time, a Meal Plan from its planned time for `mealPlanLifetime`.
+    func countsAsEaten(at date: Date) -> Bool {
+        timestamp <= date && (isEaten || date.timeIntervalSince(timestamp) < mealPlanLifetime)
+    }
+}
+
 /// Meal Plans whose time has come, as the eaten Meals they now are, so nobody has to confirm them.
 public func mealPlansNowEaten(_ meals: [Meal], now: Date) -> [Meal] {
     meals
-        .filter { $0.isPlanned && $0.timestamp <= now && now.timeIntervalSince($0.timestamp) < mealPlanLifetime }
+        .filter { $0.isPlanned && $0.countsAsEaten(at: now) }
         .map { $0.with(state: .eaten) }
 }
 

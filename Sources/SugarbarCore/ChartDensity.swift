@@ -84,10 +84,17 @@ public extension HistoryWindow {
     }
 }
 
+/// Buckets of a day or more start at local midnight, also across a daylight saving change.
 func markerBucketStart(_ date: Date, bucket: TimeInterval, calendar: Calendar) -> Date {
-    let anchor = calendar.startOfDay(for: bucket > 86400 ? Date(timeIntervalSinceReferenceDate: 0) : date)
-    let elapsed = date.timeIntervalSince(anchor)
-    return anchor.addingTimeInterval(floor(elapsed / bucket) * bucket)
+    let day = calendar.startOfDay(for: date)
+    guard bucket < 86400 else {
+        let anchor = calendar.startOfDay(for: Date(timeIntervalSinceReferenceDate: 0))
+        let span = Int((bucket / 86400).rounded())
+        guard span > 1, let days = calendar.dateComponents([.day], from: anchor, to: day).day else { return day }
+        let whole = Int((Double(days) / Double(span)).rounded(.down)) * span
+        return calendar.date(byAdding: .day, value: whole, to: anchor) ?? day
+    }
+    return day.addingTimeInterval(floor(date.timeIntervalSince(day) / bucket) * bucket)
 }
 
 /// Placed mid-bucket but clamped to its Doses, so a marker never lands in the future.
