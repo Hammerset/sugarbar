@@ -7,7 +7,7 @@ struct PanelView: View {
     private static let padding: CGFloat = 16
     private static let doseEntryID = "doseEntry"
 
-    let model: BarViewModel
+    let model: GlucoseModel
     var maxHeight: CGFloat = 720
     var onOpenSettings: () -> Void = {}
     var onLogMeal: () -> Void = {}

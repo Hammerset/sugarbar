@@ -1,4 +1,5 @@
 import SugarbarCore
+import SugarbarUI
 import SwiftUI
 
 struct RootView: View {
@@ -8,7 +9,9 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if model.isSignedIn {
+            if model.needsDisclaimer {
+                DisclaimerView { model.acknowledgeDisclaimer() }
+            } else if model.isSignedIn {
                 TrendsView(model: model)
             } else {
                 SignInView(model: model)

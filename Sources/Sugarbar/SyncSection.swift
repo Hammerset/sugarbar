@@ -2,7 +2,7 @@ import SwiftUI
 import SugarbarUI
 
 struct SyncSection: View {
-    let model: BarViewModel
+    let model: GlucoseModel
 
     var body: some View {
         Section {

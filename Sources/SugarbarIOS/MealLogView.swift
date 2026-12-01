@@ -57,7 +57,7 @@ struct MealLogView: View {
                         .disabled(!draft.isValid)
                 }
             }
-            .sheet(isPresented: $showTherapySettings, onDismiss: model.reloadSettings) {
+            .sheet(isPresented: $showTherapySettings) {
                 NavigationStack { TherapySettingsView(model: model) }
             }
             .sheet(isPresented: $showEarlierDoseLog) {
@@ -65,7 +65,7 @@ struct MealLogView: View {
             }
             .sheet(isPresented: $showDoseLog) {
                 DoseLogView(model: model, initialDraft: doseDraft) { dose in
-                    Task { await doseLogged(dose) }
+                    doseLogged(dose)
                 }
             }
         }
@@ -106,7 +106,7 @@ struct MealLogView: View {
                 }
                 .onDelete { offsets in
                     for meal in offsets.map({ recent[$0] }) {
-                        Task { await model.deleteMeal(meal) }
+                        model.deleteMeal(meal)
                         if meal.id == draft.editing?.id { start(MealDraft(), mode: mode) }
                     }
                 }
@@ -132,18 +132,18 @@ struct MealLogView: View {
     }
 
     /// Logging part of the plan's dose keeps the plan, so what is left stays visible as a reminder.
-    private func doseLogged(_ dose: InsulinDose) async {
+    private func doseLogged(_ dose: InsulinDose) {
         guard dose.kind == .bolus else { return }
         draft.takenUnits += dose.units
         let state: MealState = draft.editing?.isEaten == true ? .eaten : .planned
         guard let meal = draft.meal(state: state) else { return }
-        await model.saveMeal(meal)
+        model.saveMeal(meal)
         draft.markSaved(meal)
     }
 
     private func save(as state: MealState) {
         guard let meal = draft.meal(state: state) else { return }
-        Task { await model.saveMeal(meal) }
+        model.saveMeal(meal)
         dismiss()
     }
 }

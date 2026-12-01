@@ -4,7 +4,7 @@ import SugarbarCore
 import SugarbarUI
 
 struct MealLogWindow: View {
-    let model: BarViewModel
+    let model: GlucoseModel
     var onOpenSettings: () -> Void = {}
 
     @State private var mode: MealEntryMode
@@ -13,7 +13,7 @@ struct MealLogWindow: View {
     @State private var doseCountsTowardPlan = true
     @State private var pendingDelete: Meal?
 
-    init(model: BarViewModel, mode: MealEntryMode = .log, onOpenSettings: @escaping () -> Void = {}) {
+    init(model: GlucoseModel, mode: MealEntryMode = .log, onOpenSettings: @escaping () -> Void = {}) {
         self.model = model
         self.onOpenSettings = onOpenSettings
         _mode = State(initialValue: mode)

@@ -3,13 +3,13 @@ import SugarbarCore
 import SugarbarUI
 
 struct TherapySettingsSection: View {
-    let model: BarViewModel
+    let model: GlucoseModel
 
     @State private var therapy: TherapySettings
     @State private var error: String?
     @State private var didSave = false
 
-    init(model: BarViewModel) {
+    init(model: GlucoseModel) {
         self.model = model
         _therapy = State(initialValue: model.settings.therapy)
     }

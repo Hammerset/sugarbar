@@ -11,10 +11,23 @@ struct SettingsScreen: View {
             List {
                 Section("Glucose & Alerts") {
                     NavigationLink {
-                        AlertSettingsView()
+                        AlertSettingsView(model: model)
                     } label: {
                         Label("Alerts", systemImage: "bell")
                     }
+                }
+                Section("Sensor") {
+                    ConnectionRows(
+                        connections: model.availableConnections,
+                        selectedPatientId: Binding(
+                            get: { model.settings.selectedPatientId ?? "" },
+                            set: { patientId in
+                                model.updateSettings { $0.selectedPatientId = patientId.isEmpty ? nil : patientId }
+                            }
+                        ),
+                        isSignedIn: model.isSignedIn,
+                        load: { try await model.loadConnections() }
+                    )
                 }
                 Section("Insulin & Meals") {
                     NavigationLink {
@@ -23,7 +36,7 @@ struct SettingsScreen: View {
                         Label("Therapy Settings", systemImage: "slider.horizontal.3")
                     }
                     NavigationLink {
-                        DosingSettingsView()
+                        DosingSettingsView(model: model)
                     } label: {
                         Label("Dose Settings", systemImage: "syringe")
                     }
