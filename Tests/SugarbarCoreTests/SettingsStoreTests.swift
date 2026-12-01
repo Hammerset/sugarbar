@@ -14,11 +14,10 @@ import Testing
 }
 
 @Suite struct UserDefaultsSettingsStoreTests {
+    private let scratch = TestDefaults()
+
     private func freshStore() -> UserDefaultsSettingsStore {
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return UserDefaultsSettingsStore(defaults: defaults)
+        UserDefaultsSettingsStore(defaults: scratch.defaults)
     }
 
     @Test func returnsDefaultsWhenEmpty() {

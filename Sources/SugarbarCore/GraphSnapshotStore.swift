@@ -25,18 +25,3 @@ public final class UserDefaultsGraphSnapshotStore: GraphSnapshotStore, @unchecke
         defaults.set(data, forKey: Self.key)
     }
 }
-
-public final class InMemoryGraphSnapshotStore: GraphSnapshotStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var snapshot: GraphSnapshot?
-
-    public init() {}
-
-    public func load() -> GraphSnapshot? {
-        lock.withLock { snapshot }
-    }
-
-    public func save(_ snapshot: GraphSnapshot) {
-        lock.withLock { self.snapshot = snapshot }
-    }
-}

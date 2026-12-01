@@ -83,10 +83,6 @@ public struct ForecastLogEntry: Codable, Equatable, Sendable {
         zip(forecastLogOffsets, predicted).filter { Double($0.0 * 60) <= window }.map(\.1).min()
     }
 
-    /// The CGM trend's unexplained part was steering the first half hour.
-    public var trendBlendActive: Bool { abs(unexplainedRate ?? 0) > 0.005 }
-    public var carbSlowdownActive: Bool { carbFactor != 1 }
-
     enum CodingKeys: String, CodingKey {
         case date = "t", glucose = "g", predicted = "p", insulinOnBoard = "iob", carbsOnBoard = "cob"
         case trendRate = "tr", unexplainedRate = "ur", carbFactor = "cf", meals = "m", boluses = "b"
@@ -288,32 +284,6 @@ public final class FileForecastLogStore: ForecastLogStore, @unchecked Sendable {
             .sorted { $0.date < $1.date }
         months[key] = entries
         return entries
-    }
-}
-
-public final class InMemoryForecastLogStore: ForecastLogStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [ForecastLogEntry] = []
-
-    public init(_ entries: [ForecastLogEntry] = []) {
-        stored = entries.sorted { $0.date < $1.date }
-    }
-
-    @discardableResult
-    public func append(_ entry: ForecastLogEntry) -> Bool {
-        lock.withLock {
-            guard shouldLog(entry, after: stored.last) else { return false }
-            stored.append(entry)
-            return true
-        }
-    }
-
-    public func entries(in interval: ClosedRange<Date>) -> [ForecastLogEntry] {
-        lock.withLock { stored.filter { interval.contains($0.date) } }
-    }
-
-    public func prune(now: Date) {
-        lock.withLock { stored.removeAll { $0.date < now.addingTimeInterval(-forecastLogRetention) } }
     }
 }
 

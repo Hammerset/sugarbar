@@ -64,9 +64,6 @@ public struct CalibrationStage: Equatable, Sendable {
     public let heldOut: [TherapySettings: CalibrationScore]
     /// Quantities whose best value is at the end of the range searched: the truth may lie beyond.
     public let edges: Set<TherapyQuantity>
-
-    public func fittedScore(_ therapy: TherapySettings) -> CalibrationScore? { fitted[therapy] }
-    public func heldOutScore(_ therapy: TherapySettings) -> CalibrationScore? { heldOut[therapy] }
 }
 
 public struct MorningSensitivityTest: Equatable, Sendable {

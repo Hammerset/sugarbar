@@ -11,22 +11,11 @@ private let sampleSnapshot = GraphSnapshot(
     sensorActivation: Date(timeIntervalSince1970: 1_719_000_000)
 )
 
-@Suite struct InMemoryGraphSnapshotStoreTests {
-    @Test func roundTripsSnapshot() {
-        let store = InMemoryGraphSnapshotStore()
-        #expect(store.load() == nil)
-
-        store.save(sampleSnapshot)
-        #expect(store.load() == sampleSnapshot)
-    }
-}
-
 @Suite struct UserDefaultsGraphSnapshotStoreTests {
+    private let scratch = TestDefaults()
+
     private func freshStore() -> UserDefaultsGraphSnapshotStore {
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return UserDefaultsGraphSnapshotStore(defaults: defaults)
+        UserDefaultsGraphSnapshotStore(defaults: scratch.defaults)
     }
 
     @Test func returnsNilWhenEmpty() {

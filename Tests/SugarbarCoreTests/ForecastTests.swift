@@ -249,12 +249,9 @@ import Testing
 }
 
 @Suite struct TherapySettingsTests {
-    private func freshDefaults() -> UserDefaults {
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return defaults
-    }
+    private let scratch = TestDefaults()
+
+    private func freshDefaults() -> UserDefaults { scratch.defaults }
 
     @Test func defaultsAreIncompleteButValid() {
         #expect(TherapySettings.default.isComplete == false)
