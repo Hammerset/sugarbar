@@ -339,7 +339,10 @@ private struct SnapshotBuilder {
         }
         var outlook: [String] = []
         if forecast.eventual.isFinite { outlook.append("settles around \(mmol(forecast.eventual)) once everything has acted") }
-        if let low = forecast.lowCrossing { outlook.append("predicted below \(mmol(thresholds.low)) at \(format(low, "HH:mm"))") }
+        if let low = forecast.lowWarningCrossing {
+            let unlessEaten = forecast.withoutUpcomingPlans == nil ? "" : " unless the planned Meal is eaten (the figures above count it)"
+            outlook.append("predicted below \(mmol(thresholds.low)) at \(format(low, "HH:mm"))\(unlessEaten)")
+        }
         if let high = forecast.highCrossing { outlook.append("predicted above \(mmol(thresholds.high)) at \(format(high, "HH:mm"))") }
         if forecast.isUncertain { outlook.append("the CGM trend and the insulin-and-carbs model disagree, so it is less certain than usual") }
         if !outlook.isEmpty { lines.append("Forecast " + outlook.joined(separator: "; ") + ".") }

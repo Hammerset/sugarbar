@@ -41,7 +41,7 @@ A non-reading condition the app must show gracefully: warm-up (first 60 min), si
 _Avoid_: status, error.
 
 **Alert**:
-A local notification that the latest live **Reading** is Low or High, raised when it enters an enabled **Band**, escalates to the urgent sub-level, or is still out of range after the repeat interval. Never raised on a **Stale** Reading or during a **Sensor State**, warm-up included even when a fresh Reading arrives in it. Opt-in, off by default.
+A local notification that the latest live **Reading** is Low or High, raised when it enters an enabled **Band**, escalates to the urgent sub-level, or is still out of range after the repeat interval. Never raised on a **Stale** Reading or during a **Sensor State** without a fresh Reading: a fresh Low or High Reading still alerts inside the warm-up window, where the **Forecast**, **Early Warnings** and **Suggested Dose** stay withheld. Opt-in, off by default.
 _Avoid_: alarm (that's the Libre app's own feature, which sugarbar does not replace), warning.
 
 **Early Warning**:

@@ -76,11 +76,10 @@ import Testing
         #expect(step(3.0, at: 0, state: AlertState(), readingAge: 10 * 60).notifications.isEmpty)
     }
 
-    @Test func noAlertDuringWarmUp() {
-        let low = step(3.6, at: 0, state: AlertState())
-        let warmingUp = step(3.0, at: 5, state: low.state, sensorActivation: start.addingTimeInterval(-10 * 60))
-        #expect(warmingUp.notifications.isEmpty)
-        #expect(warmingUp.state == low.state)
+    @Test func aFreshReadingAlertsDuringWarmUpAndAStaleOneDoesNot() {
+        let warmingUp = start.addingTimeInterval(-10 * 60)
+        #expect(step(3.0, at: 0, state: AlertState(), sensorActivation: warmingUp).notifications.map(\.reason) == [.entered])
+        #expect(step(3.0, at: 0, state: AlertState(), readingAge: 10 * 60, sensorActivation: warmingUp).notifications.isEmpty)
     }
 
     @Test func snoozeSuppressesWithoutRecordingSoItFiresAfterwards() {

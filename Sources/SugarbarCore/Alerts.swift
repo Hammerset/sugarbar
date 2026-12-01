@@ -249,8 +249,8 @@ public enum GlucoseAlertFamily {
     public static let high = "glucose.high"
 }
 
-/// Conditions for the latest Reading's Band. `nil` when there's no live Reading to judge or the
-/// sensor is warming up. A disabled urgent level falls back to its non-urgent sibling, never the reverse.
+/// Conditions for the latest Reading's Band. `nil` when there's no live Reading to judge; a fresh
+/// Reading counts even during warm-up. A disabled urgent level falls back to its non-urgent sibling, never the reverse.
 public func glucoseAlertConditions(
     latest: Reading?,
     sensorActivation: Date?,
@@ -259,7 +259,6 @@ public func glucoseAlertConditions(
     settings: AlertSettings
 ) -> [AlertCondition]? {
     guard settings.isEnabled else { return [] }
-    guard warmUpRemaining(activatedAt: sensorActivation, now: now) == nil else { return nil }
     guard case let .live(value, band, trend, outOfRange) = barContent(
         latest: latest, sensorActivation: sensorActivation, now: now, thresholds: thresholds
     ), let latest else { return nil }
