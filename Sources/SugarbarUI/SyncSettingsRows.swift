@@ -23,9 +23,16 @@ public struct SyncSettingsRows: View {
     public var body: some View {
         Toggle("Sync with a server", isOn: $isEnabled)
             .onChange(of: isEnabled) { _, isOn in
-                store.setEnabled(isOn)
-                coordinator.configurationChanged()
+                if isOn, canSave, store.configuration() == nil {
+                    save()
+                } else {
+                    store.setEnabled(isOn)
+                    coordinator.configurationChanged()
+                }
             }
+        if let missingSetup {
+            Text(missingSetup).font(.caption).foregroundStyle(.orange)
+        }
         TextField("Server URL (https://…)", text: $serverURL)
             .autocorrectionDisabled()
             #if os(iOS)
@@ -57,6 +64,17 @@ public struct SyncSettingsRows: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             GlookoBridgeRows(coordinator: coordinator)
+        }
+    }
+
+    private var missingSetup: String? {
+        guard isEnabled else { return nil }
+        let hasURL = SyncConfiguration.serverURL(from: store.serverURLText) != nil
+        switch (hasURL, hasToken) {
+        case (true, true): return nil
+        case (false, false): return "Not syncing yet: enter the server URL and access token, then tap Save."
+        case (false, true): return "Not syncing yet: enter the server URL, then tap Save."
+        case (true, false): return "Not syncing yet: enter the access token, then tap Save."
         }
     }
 
