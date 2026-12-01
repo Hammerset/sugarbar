@@ -30,8 +30,6 @@ public struct ForecastLearningOptions: Equatable, Sendable {
     public static let `default` = ForecastLearningOptions()
 }
 
-public let forecastLearningInterval: TimeInterval = 6 * 3600
-
 public struct CandidateScore: Equatable, Sendable {
     public let value: Double
     /// Recency-weighted mean absolute error over the events, mmol/L.
@@ -65,10 +63,6 @@ public struct ForecastLearning: Equatable, Sendable {
 
     public func estimate(_ quantity: TherapyQuantity) -> ForecastParameterEstimate? {
         estimates.first { $0.quantity == quantity }
-    }
-
-    func withSuggestions(_ visible: [TherapySuggestion]) -> ForecastLearning {
-        ForecastLearning(computedAt: computedAt, estimates: estimates, suggestions: suggestions.filter { visible.contains($0) }, replayScorecard: replayScorecard)
     }
 }
 

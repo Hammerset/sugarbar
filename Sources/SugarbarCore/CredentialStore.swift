@@ -31,35 +31,3 @@ public protocol CredentialStore: Sendable {
     func saveToken(_ token: String) throws
     func clearToken() throws
 }
-
-public final class InMemoryCredentialStore: CredentialStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var credentials: Credentials?
-    private var token: String?
-
-    public init() {}
-
-    public func loadCredentials() throws -> Credentials? {
-        lock.withLock { credentials }
-    }
-
-    public func saveCredentials(_ credentials: Credentials) throws {
-        lock.withLock { self.credentials = credentials }
-    }
-
-    public func clearCredentials() throws {
-        lock.withLock { credentials = nil }
-    }
-
-    public func loadToken() throws -> String? {
-        lock.withLock { token }
-    }
-
-    public func saveToken(_ token: String) throws {
-        lock.withLock { self.token = token }
-    }
-
-    public func clearToken() throws {
-        lock.withLock { token = nil }
-    }
-}
