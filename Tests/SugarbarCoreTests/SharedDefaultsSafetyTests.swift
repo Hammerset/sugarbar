@@ -4,12 +4,9 @@ import Testing
 @testable import SugarbarCore
 
 struct SharedDefaultsSafetyTests {
-    private func freshDefaults() -> UserDefaults {
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return defaults
-    }
+    private let scratch = TestDefaults()
+
+    private func freshDefaults() -> UserDefaults { scratch.defaults }
 
     @Test func migrationCopiesGroupDataOnceWithoutOverwritingLocalKeys() {
         let local = freshDefaults()

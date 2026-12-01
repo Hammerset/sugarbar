@@ -23,6 +23,7 @@ public final class SyncCoordinator {
     @ObservationIgnored private let debounce: Duration
     @ObservationIgnored private let pollInterval: TimeInterval
     @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var rerun = false
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retryAt: Date?
@@ -98,7 +99,13 @@ public final class SyncCoordinator {
         }
         isSyncing = true
         lastAttempt = now()
-        Task { await run() }
+        running = Task { await run() }
+    }
+
+    /// Returns once the scheduled attempt, if any, and the sync it started have finished.
+    func idle() async {
+        await pending?.value
+        await running?.value
     }
 
     private func run() async {

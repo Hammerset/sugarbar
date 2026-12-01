@@ -113,9 +113,9 @@ private final class InterleavedHistoryStore: HistoryStore, @unchecked Sendable {
     }
 
     @Test func aMealThatDoesNotDecodeHidesNoOtherMealAndIsNeitherDeletedNorOverwritten() async throws {
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let scratch = TestDefaults()
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
         let phone = device()
         phone.meals = UserDefaultsMealStore(defaults: defaults)
         phone.relaunch()
@@ -148,9 +148,9 @@ private final class InterleavedHistoryStore: HistoryStore, @unchecked Sendable {
     }
 
     @Test func anUnreadableMealIsWrittenBackUntouched() throws {
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let scratch = TestDefaults()
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
         let store = UserDefaultsMealStore(defaults: defaults)
         let fromANewerVersion = JSONValue.object(["id": .string(UUID().uuidString), "carbs": .number(30)])
         defaults.set(try JSONEncoder().encode([fromANewerVersion]), forKey: "shared.meals")

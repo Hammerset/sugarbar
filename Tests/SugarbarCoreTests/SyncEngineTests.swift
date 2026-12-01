@@ -455,7 +455,7 @@ import Testing
         coordinator.appBecameActive()
         coordinator.pollSucceeded()
         coordinator.syncNow()
-        try await Task.sleep(for: .milliseconds(50))
+        await coordinator.idle()
         #expect(server.requests.isEmpty)
         #expect(!coordinator.isSyncing)
     }

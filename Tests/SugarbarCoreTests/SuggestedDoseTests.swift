@@ -96,9 +96,9 @@ private func input(
         let odd = try decoder.decode(DosingSettings.self, from: Data(#"{"targetGlucose": 2, "penStep": 0.3, "maxSingleDose": 20}"#.utf8))
         #expect(odd == DosingSettings(targetGlucose: 6, penStep: 1, maxSingleDose: 20))
 
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+        let scratch = TestDefaults()
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
         let store = UserDefaultsSettingsStore(defaults: defaults)
         #expect(store.load().dosing == .default)
         var settings = store.load()
