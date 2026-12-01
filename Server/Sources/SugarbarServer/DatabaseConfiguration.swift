@@ -16,8 +16,18 @@ public enum ConfigurationError: Error, CustomStringConvertible {
 
 /// Parses a libpq-style URL: `postgres://user:password@host:5432/db?sslmode=require`.
 /// `sslmode` is `disable`, `prefer` (default), `require` (encrypted, certificate not checked)
-/// or `verify-full`. `?host=/cloudsql/<instance>` connects over a Unix socket.
+/// or `verify-full` (against the system roots, or the CA file in `sslrootcert`). `?host=/cloudsql/<instance>` connects over a Unix socket.
 public func postgresConfiguration(url string: String) throws -> PostgresClient.Configuration {
+    var configuration = try connectionConfiguration(url: string)
+    // A keep-alive query every 30 s would stop a hosted database from ever suspending, and on
+    // Cloud Run idle connections often die while the instance is frozen between requests.
+    configuration.options.keepAliveBehavior = nil
+    configuration.options.connectionIdleTimeout = .seconds(60)
+    configuration.options.maximumConnections = 5
+    return configuration
+}
+
+private func connectionConfiguration(url string: String) throws -> PostgresClient.Configuration {
     guard let components = URLComponents(string: string),
           components.scheme == "postgres" || components.scheme == "postgresql"
     else { throw ConfigurationError.invalid("DATABASE_URL must start with postgres://") }
@@ -59,7 +69,11 @@ public func postgresConfiguration(url string: String) throws -> PostgresClient.C
         tlsConfiguration.certificateVerification = .none
         tls = .require(tlsConfiguration)
     case "verify-ca", "verify-full":
-        tls = .require(.makeClientConfiguration())
+        var tlsConfiguration = TLSConfiguration.makeClientConfiguration()
+        if let rootCertificate = query["sslrootcert"], !rootCertificate.isEmpty {
+            tlsConfiguration.trustRoots = .file(rootCertificate)
+        }
+        tls = .require(tlsConfiguration)
     case let other:
         throw ConfigurationError.invalid("unsupported sslmode \(other)")
     }

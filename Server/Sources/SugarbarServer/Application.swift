@@ -13,6 +13,9 @@ public struct ServerConfiguration: Sendable {
     public var oauth: OAuthConfiguration?
     /// How many proxies in front of the server append to `X-Forwarded-For`; 0 trusts the header not at all.
     public var trustedProxyHops = 0
+    /// When set, the Glooko bridge runs one cycle per `POST /internal/glooko/run` carrying this
+    /// bearer secret (Cloud Scheduler), instead of looping in the background.
+    public var glookoTriggerSecret: String?
 
     public init(databaseURL: String, host: String = "0.0.0.0", port: Int = 8080, glooko: GlookoBridgeConfiguration = .init(credentialsFile: nil), oauth: OAuthConfiguration? = nil) {
         self.databaseURL = databaseURL
@@ -33,6 +36,7 @@ public struct ServerConfiguration: Sendable {
             configuration.port = port
         }
         if let file = environment["GLOOKO_CREDENTIALS_FILE"], !file.isEmpty { configuration.glooko.credentialsFile = file }
+        if let secret = environment["GLOOKO_TRIGGER_SECRET"], !secret.isEmpty { configuration.glookoTriggerSecret = secret }
         if let rawURL = environment["GLOOKO_SIGN_IN_URL"], !rawURL.isEmpty {
             guard let url = URL(string: rawURL) else { throw ConfigurationError.invalid("GLOOKO_SIGN_IN_URL is not a URL") }
             configuration.glooko.signInURL = url
@@ -92,7 +96,20 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
 
     var services: [any Service] = [db]
     if configuration.glooko.credentialsFile != nil {
-        services.append(GlookoBridge(db: db, configuration: configuration.glooko, http: makeGlookoHTTPClient(), logger: logger))
+        if let secret = configuration.glookoTriggerSecret {
+            var glooko = configuration.glooko
+            glooko.readInterval = 0
+            let http = makeGlookoHTTPClient()
+            let bridge = GlookoBridge(db: db, configuration: glooko, http: http, logger: logger)
+            router.post("internal/glooko/run") { request, _ in
+                guard TriggerSecret.matches(request.headers[.authorization], secret: secret) else { throw APIError.unauthorized }
+                try await bridge.tick()
+                return HealthResponse(status: "ok")
+            }
+            services.append(HTTPClientService(http: http))
+        } else {
+            services.append(GlookoBridge(db: db, configuration: configuration.glooko, http: makeGlookoHTTPClient(), logger: logger))
+        }
     }
 
     var app = Application(
@@ -111,4 +128,20 @@ func makeGlookoHTTPClient() -> HTTPClient {
     var configuration = HTTPClient.Configuration()
     configuration.redirectConfiguration = .disallow
     return HTTPClient(eventLoopGroup: HTTPClient.defaultEventLoopGroup, configuration: configuration)
+}
+
+struct HTTPClientService: Service {
+    let http: HTTPClient
+
+    func run() async throws {
+        try? await gracefulShutdown()
+        try await http.shutdown()
+    }
+}
+
+enum TriggerSecret {
+    static func matches(_ header: String?, secret: String) -> Bool {
+        guard let header, header.lowercased().hasPrefix("bearer ") else { return false }
+        return Tokens.hash(String(header.dropFirst("bearer ".count))) == Tokens.hash(secret)
+    }
 }

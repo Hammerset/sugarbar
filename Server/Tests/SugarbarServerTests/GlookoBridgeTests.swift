@@ -488,4 +488,16 @@ extension TestClientProtocol {
             #expect(await fake.liveFoods.count == 2)
         }
     }
+
+    @Test func triggerNeedsItsSecret() async throws {
+        var configuration = ServerConfiguration(databaseURL: testDatabaseURL, glooko: .init(credentialsFile: "/nonexistent/glooko.json"))
+        configuration.glookoTriggerSecret = "trigger-secret"
+        let token = try await createAccount()
+        try await buildApplication(configuration, logger: testLogger).test(.router) { client in
+            for candidate in [nil, "wrong", token] as [String?] {
+                let response = try await client.send(.post, "/internal/glooko/run", token: candidate)
+                #expect(response.status == .unauthorized)
+            }
+        }
+    }
 }
