@@ -113,7 +113,8 @@ public let forecastDisagreementMargin = 0.06
 public let retrospectiveWindow: TimeInterval = 30 * 60
 public let retrospectiveFadeDuration: TimeInterval = 60 * 60
 
-/// Where glucose is heading, summing Bolus insulin, Meal carbs and recent momentum.
+/// Where glucose is heading, summing Bolus insulin, Meal carbs and recent momentum. Meal Plans count
+/// as eaten from their planned time, including those due within `forecastDisplayHorizon`.
 /// Nil when the therapy settings are incomplete or invalid, there is no fresh in-range
 /// Reading, or the sensor is warming up. Informational; the Suggested Dose is calculated separately.
 public func forecast(
@@ -136,7 +137,11 @@ public func forecast(
 
     let model = ExponentialInsulinModel(peak: therapy.insulinPeak, duration: therapy.insulinDuration)
     let boluses = doses.filter { $0.kind == .bolus && $0.timestamp <= now }
-    let eaten = meals.filter { $0.isEaten && $0.timestamp <= now }
+    let eaten = meals.filter { meal in
+        meal.isEaten
+            ? meal.timestamp <= now
+            : now.timeIntervalSince(meal.timestamp) < mealPlanLifetime && meal.timestamp <= now.addingTimeInterval(forecastDisplayHorizon)
+    }
     let carbRise = sensitivity / carbRatio
     let anchor = latest.timestamp
 
@@ -209,7 +214,7 @@ public func forecast(
     return Forecast(
         points: points,
         insulinOnBoard: boluses.reduce(0) { $0 + $1.units * model.remainingFraction(after: now.timeIntervalSince($1.timestamp)) },
-        carbsOnBoard: eaten.reduce(0) { $0 + $1.carbsGrams - carbsAbsorbed($1, at: now) },
+        carbsOnBoard: eaten.filter { $0.timestamp <= now }.reduce(0) { $0 + $1.carbsGrams - carbsAbsorbed($1, at: now) },
         lowCrossing: firstCrossing(points) { $0 < thresholds.low },
         highCrossing: firstCrossing(points) { $0 > thresholds.high },
         trendRate: trend.map { $0.rate * 60 },

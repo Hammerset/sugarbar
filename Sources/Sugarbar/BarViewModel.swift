@@ -381,6 +381,7 @@ final class BarViewModel {
     func pollOnce() async -> PollOutcome {
         now = Date()
         meals = mealStore.load()
+        for meal in mealPlansNowEaten(meals, now: now) { saveMeal(meal) }
         let outcome = await pollGlucose()
         refreshForecast()
         if case .success = outcome { sync.pollSucceeded() }

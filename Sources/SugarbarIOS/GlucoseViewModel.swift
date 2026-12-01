@@ -387,10 +387,10 @@ final class GlucoseViewModel {
         meals = mealStore.upsert(meal)
         refreshForecast()
         sync.localChangeHappened()
-        guard meal.isEaten, await authorizeHealth() == .allowed else { return }
+        guard meal.isEaten || wasEaten, await authorizeHealth() == .allowed else { return }
         do {
             if wasEaten { try await mealWriter.delete(mealId: meal.id) }
-            try await mealWriter.write(meal)
+            if meal.isEaten { try await mealWriter.write(meal) }
             healthKitError = nil
         } catch {
             logDiagnostic("healthkit", error)
@@ -428,6 +428,7 @@ final class GlucoseViewModel {
         refreshForecast()
         await alerter.evaluate(latest: latest, sensorActivation: sensorActivation, forecast: forecast, now: now)
         if includingInsulin {
+            for meal in mealPlansNowEaten(meals, now: now) { await saveMeal(meal) }
             if case .success = outcome { sync.pollSucceeded() }
             Task { await refreshDosesIfDue() }
             refreshTherapyEstimateIfDue()

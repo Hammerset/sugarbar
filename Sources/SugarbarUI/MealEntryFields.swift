@@ -66,12 +66,6 @@ public struct MealDraft: Equatable {
         editing = meal
     }
 
-    /// "I'm eating now": the planned Meal becomes the eaten one, timed now, ready for a fresh look at what is on the plate.
-    public init(eating meal: Meal, now: Date = Date()) {
-        self.init(editing: meal)
-        timestamp = now
-    }
-
     /// After a save mid-plan (logging part of the dose), so later saves update the same Meal.
     public mutating func markSaved(_ meal: Meal) {
         editing = meal
@@ -215,7 +209,7 @@ public func mealSummaryLine(_ meal: Meal) -> String {
 
 /// Plans not eaten yet and Meals with part of a split dose still to take, from the last 6 hours on.
 public func activeMealPlans(_ meals: [Meal], now: Date = Date()) -> [Meal] {
-    let since = now.addingTimeInterval(-6 * 3600)
+    let since = now.addingTimeInterval(-mealPlanLifetime)
     return recentMeals(meals, now: now).filter { meal in
         guard meal.timestamp >= since else { return false }
         if meal.isPlanned { return true }

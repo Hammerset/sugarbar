@@ -67,19 +67,33 @@ import Testing
         #expect(roundTripped.plan?.remainingUnits == 2)
     }
 
-    @Test func plannedMealsNeverCountAsEaten() throws {
-        let eaten = Meal(timestamp: now.addingTimeInterval(-3600), carbsGrams: 40, summary: "Toast", fatGrams: 9)
-        let planned = Meal(timestamp: now.addingTimeInterval(-600), carbsGrams: 80, summary: "Pasta", state: .planned, plan: MealPlan(carbsGrams: 80, units: 8, takenUnits: 8))
-        let all = [eaten, planned]
-
-        #expect(meals(all, within: .fourHours, of: now) == [eaten])
-        #expect(carbTotal(all) == 40)
-
+    @Test func theForecastCountsAMealPlanAsEatenFromItsTime() throws {
         let readings = (0...15).map { Reading(value: 7, timestamp: now.addingTimeInterval(Double(-$0) * 60), trend: .stable) }
         let therapy = TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)
-        let withPlan = try #require(forecast(readings: readings, doses: [], meals: all, therapy: therapy, thresholds: .standard, sensorActivation: nil, now: now))
-        let withoutPlan = try #require(forecast(readings: readings, doses: [], meals: [eaten], therapy: therapy, thresholds: .standard, sensorActivation: nil, now: now))
-        #expect(withPlan == withoutPlan)
+        func run(_ meals: [Meal]) throws -> Forecast {
+            try #require(forecast(readings: readings, doses: [], meals: meals, therapy: therapy, thresholds: .standard, sensorActivation: nil, now: now))
+        }
+        let past = Meal(timestamp: now.addingTimeInterval(-600), carbsGrams: 80, summary: "Pasta", state: .planned)
+        #expect(try run([past]) == run([past.with(state: .eaten)]))
 
+        let upcoming = Meal(timestamp: now.addingTimeInterval(1800), carbsGrams: 40, summary: "Toast", state: .planned)
+        let withUpcoming = try run([upcoming])
+        #expect(withUpcoming.carbsOnBoard == 0)
+        #expect(withUpcoming.eventual > 7 + 40 * 0.25 - 0.5)
+
+        let stale = Meal(timestamp: now.addingTimeInterval(-7 * 3600), carbsGrams: 80, summary: "Never eaten", state: .planned)
+        let farAhead = Meal(timestamp: now.addingTimeInterval(5 * 3600), carbsGrams: 80, summary: "Dinner", state: .planned)
+        #expect(try run([stale, farAhead]) == run([]))
+    }
+
+    @Test func mealPlansBecomeEatenOnceTheirTimeHasCome() {
+        let due = Meal(timestamp: now.addingTimeInterval(-60), carbsGrams: 50, summary: "Lunch", state: .planned, plan: MealPlan(carbsGrams: 50, units: 5))
+        let upcoming = Meal(timestamp: now.addingTimeInterval(60), carbsGrams: 50, summary: "Snack", state: .planned)
+        let stale = Meal(timestamp: now.addingTimeInterval(-7 * 3600), carbsGrams: 50, summary: "Skipped", state: .planned)
+        let eaten = Meal(timestamp: now.addingTimeInterval(-60), carbsGrams: 20, summary: "Juice")
+
+        let settled = mealPlansNowEaten([due, upcoming, stale, eaten], now: now)
+        #expect(settled.map(\.id) == [due.id])
+        #expect(settled.first?.isEaten == true && settled.first?.plan == due.plan)
     }
 }
