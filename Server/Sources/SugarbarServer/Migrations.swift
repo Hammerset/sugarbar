@@ -136,6 +136,16 @@ enum Migrations {
             """,
             "CREATE INDEX oauth_tokens_grant ON oauth_tokens (grant_id)",
         ]),
+        (5, [
+            """
+            CREATE TABLE rate_limits (
+                key text NOT NULL,
+                window_start timestamptz NOT NULL,
+                count integer NOT NULL,
+                PRIMARY KEY (key, window_start)
+            )
+            """,
+        ]),
     ]
 
     /// Applies pending migrations in one transaction; the advisory lock lets several

@@ -1,9 +1,0 @@
-# Only the MCP endpoint and the OAuth sign-in reach the server; the sync API stays local.
-ingress:
-  - path: ^/mcp$
-    service: http://server:8080
-  - path: ^/\.well-known/oauth-(protected-resource(/mcp)?|authorization-server)$
-    service: http://server:8080
-  - path: ^/oauth/(authorize|token)$
-    service: http://server:8080
-  - service: http_status:404
