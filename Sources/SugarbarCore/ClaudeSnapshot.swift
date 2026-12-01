@@ -30,7 +30,7 @@ public func claudeSnapshot(
         readings: readings.filter { view.contains($0.timestamp) }.sorted { $0.timestamp < $1.timestamp },
         doses: doses.filter { view.contains($0.timestamp) }.sorted { $0.timestamp < $1.timestamp },
         eaten: eatenMeals(meals).filter { view.contains($0.timestamp) }.sorted { $0.timestamp < $1.timestamp },
-        planned: plannedMeals(meals).filter { $0.timestamp >= now.addingTimeInterval(-6 * 3600) }.sorted { $0.timestamp < $1.timestamp },
+        planned: plannedMeals(meals).filter { $0.timestamp >= now.addingTimeInterval(-mealPlanLifetime) }.sorted { $0.timestamp < $1.timestamp },
         latest: latest,
         sensorActivation: sensorActivation,
         forecast: forecast,
@@ -302,7 +302,7 @@ private struct SnapshotBuilder {
         }
         lines.append("Total carbs in view: \(formatGrams(carbTotal(eaten))) g.")
         if !planned.isEmpty {
-            lines.append("Planned, not eaten yet:")
+            lines.append("Meal Plans (the Forecast counts each as eaten from its time):")
             for meal in planned {
                 lines.append("- \(format(meal.timestamp, "EEE HH:mm")) \(formatGrams(meal.carbsGrams)) g carbs\(mealLabel(meal))\(macroDetail(meal))\(planDetail(meal))")
             }

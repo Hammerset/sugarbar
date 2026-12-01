@@ -101,11 +101,6 @@ struct MealLogView: View {
                                 }
                             }
                         }
-                        if meal.isPlanned {
-                            Spacer()
-                            Button("Eating Now") { start(MealDraft(eating: meal), mode: .log) }
-                                .buttonStyle(.bordered)
-                        }
                     }
                     .buttonStyle(.borderless)
                 }

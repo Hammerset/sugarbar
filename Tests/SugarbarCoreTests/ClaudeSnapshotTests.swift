@@ -93,7 +93,7 @@ private let now = Date(timeIntervalSince1970: 1_794_488_820)
         )
         let text = snapshot(.fourHours, meals: [planned])
         #expect(text.contains("Total carbs in view: 62 g."))
-        #expect(rows(text, after: "Planned, not eaten yet:") == [
+        #expect(rows(text, after: "Meal Plans (the Forecast counts each as eaten from its time):") == [
             "- Thu 14:52 80 g carbs \"Pizza\" (fat 30 g; logged as slow / fatty absorption), dose planned 8 u, 0 u logged so far",
         ])
     }

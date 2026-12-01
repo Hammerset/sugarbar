@@ -114,19 +114,12 @@ struct MealLogWindow: View {
                             }
                         }
                         Spacer()
-                        if meal.isPlanned {
-                            Button("Eating Now", systemImage: "fork.knife") { start(MealDraft(eating: meal), mode: .log) }
-                                .help("I'm eating now: log what is on the plate")
-                        }
                         Button("Edit", systemImage: "pencil") { edit(meal) }
                         Button("Delete", systemImage: "trash") { pendingDelete = meal }
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
                     .contextMenu {
-                        if meal.isPlanned {
-                            Button("I'm Eating Now") { start(MealDraft(eating: meal), mode: .log) }
-                        }
                         Button("Edit") { edit(meal) }
                         Button("Delete", role: .destructive) { pendingDelete = meal }
                     }

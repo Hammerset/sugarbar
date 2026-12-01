@@ -139,6 +139,14 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
     }
     public var isPlanned: Bool { state == .planned }
 
+    public func with(state: MealState) -> Meal {
+        Meal(
+            id: id, timestamp: timestamp, carbsGrams: carbsGrams, summary: summary, estimatedCarbsGrams: estimatedCarbsGrams,
+            fatGrams: fatGrams, proteinGrams: proteinGrams, energyKcal: energyKcal, absorption: absorption,
+            carbAbsorption: carbAbsorption, state: state, plan: plan
+        )
+    }
+
     /// Meals saved before planning existed carry only id, time, carbs and summary, and were eaten.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -163,6 +171,16 @@ public func eatenMeals(_ meals: [Meal]) -> [Meal] {
 
 public func plannedMeals(_ meals: [Meal]) -> [Meal] {
     meals.filter(\.isPlanned)
+}
+
+/// How long after its time a Meal Plan still counts; older plans were most likely never eaten.
+public let mealPlanLifetime: TimeInterval = 6 * 3600
+
+/// Meal Plans whose time has come, as the eaten Meals they now are, so nobody has to confirm them.
+public func mealPlansNowEaten(_ meals: [Meal], now: Date) -> [Meal] {
+    meals
+        .filter { $0.isPlanned && $0.timestamp <= now && now.timeIntervalSince($0.timestamp) < mealPlanLifetime }
+        .map { $0.with(state: .eaten) }
 }
 
 /// Eaten Meals in the window; a Meal Plan never shows as eaten.
