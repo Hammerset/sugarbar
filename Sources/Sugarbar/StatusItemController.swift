@@ -9,7 +9,6 @@ final class StatusItemController: NSObject {
 
     init(
         model: BarViewModel,
-        onAskClaude: @escaping () -> Void,
         onLogMeal: @escaping () -> Void,
         onPlanMeal: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void
@@ -22,10 +21,6 @@ final class StatusItemController: NSObject {
             onOpenSettings: { [weak popover] in
                 popover?.performClose(nil)
                 onOpenSettings()
-            },
-            onAskClaude: { [weak popover] in
-                popover?.performClose(nil)
-                onAskClaude()
             },
             onLogMeal: { [weak popover] in
                 popover?.performClose(nil)

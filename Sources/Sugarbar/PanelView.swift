@@ -10,7 +10,6 @@ struct PanelView: View {
     let model: BarViewModel
     var maxHeight: CGFloat = 720
     var onOpenSettings: () -> Void = {}
-    var onAskClaude: () -> Void = {}
     var onLogMeal: () -> Void = {}
     var onPlanMeal: () -> Void = {}
     @State private var window: HistoryWindow = .fourHours
@@ -186,7 +185,6 @@ struct PanelView: View {
                     .logDose { showsDoseEntry.toggle() },
                     .logMeal(onLogMeal),
                     .planMeal(onPlanMeal),
-                    .askClaude(onAskClaude),
                 ])
                 Menu {
                     Button("Copy for Claude") { copyForClaude(includesQuestion: false) }

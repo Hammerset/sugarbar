@@ -45,10 +45,6 @@
             </array>
         </dict>
     </array>
-    <key>NSCameraUsageDescription</key>
-    <string>Sugarbar photographs meals so Claude can estimate their carbohydrates.</string>
-    <key>NSPhotoLibraryUsageDescription</key>
-    <string>Sugarbar reads the meal photos you pick so Claude can estimate their carbohydrates.</string>
     <key>NSHealthShareUsageDescription</key>
     <string>Sugarbar does not read Health data; meal nutrition is only written.</string>
     <key>NSHealthUpdateUsageDescription</key>

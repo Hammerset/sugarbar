@@ -14,7 +14,6 @@ final class BarViewModel {
     private(set) var availableConnections: [Connection] = []
     private(set) var insulinSyncError: String?
     private(set) var meals: [Meal] = []
-    private(set) var hasClaudeAPIKey = false
     private(set) var forecast: Forecast?
     private(set) var therapyEstimate: TherapyEstimate?
     private(set) var forecastReview: ForecastReview?
@@ -32,9 +31,6 @@ final class BarViewModel {
     private let forecastLog: ForecastLogStore
     private let makeClient: () -> LibreLinkUpClient
     private let glookoClient: GlookoClient
-    private let claudeKeyStore: CredentialStore
-    private let mealAnalyzer = MealAnalyzer(transport: URLSessionTransport())
-    private let mealStrategist = MealStrategist(transport: URLSessionTransport())
     private let alerter = GlucoseAlerter(allowsTimeSensitive: false)
     let syncSettings: SyncSettingsStore
     let sync: SyncCoordinator
@@ -53,7 +49,6 @@ final class BarViewModel {
         forecastLog: ForecastLogStore = FileForecastLogStore(),
         makeClient: @escaping () -> LibreLinkUpClient = { LibreLinkUpClient(transport: URLSessionTransport()) },
         glookoClient: GlookoClient = GlookoClient(transport: URLSessionTransport()),
-        claudeKeyStore: CredentialStore = KeychainStore(servicePrefix: anthropicKeychainServicePrefix),
         syncSettings: SyncSettingsStore = SyncSettingsStore(),
         syncStateStore: SyncStateStore = FileSyncStateStore()
     ) {
@@ -67,8 +62,6 @@ final class BarViewModel {
         self.makeClient = makeClient
         self.glookoClient = glookoClient
         self.settings = settingsStore.load()
-        self.claudeKeyStore = claudeKeyStore
-        self.hasClaudeAPIKey = Self.resolveClaudeAPIKey(claudeKeyStore) != nil
         self.syncSettings = syncSettings
         let syncEngine = SyncEngine(
             configuration: { syncSettings.configuration() },
@@ -164,11 +157,6 @@ final class BarViewModel {
         sync.localChangeHappened()
     }
 
-    func estimateMeal(_ draft: MealDraft) async throws -> MealEstimate {
-        guard let apiKey = Self.resolveClaudeAPIKey(claudeKeyStore) else { throw ClaudeAPIError.invalidAPIKey }
-        return try await mealAnalyzer.estimate(imageJPEG: draft.photoJPEG, note: draft.note, apiKey: apiKey)
-    }
-
     var doseCoverage: DoseCoverage {
         _ = historyRevision
         let now = Date()
@@ -186,30 +174,6 @@ final class BarViewModel {
             insulinOnBoard: forecast?.insulinOnBoard,
             now: Date()
         ))
-    }
-
-    func mealStrategy(for draft: MealDraft, suggestion: DoseSuggestion) async throws -> MealStrategy {
-        guard let apiKey = Self.resolveClaudeAPIKey(claudeKeyStore) else { throw ClaudeAPIError.invalidAPIKey }
-        let description = [draft.summary, draft.note]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            .joined(separator: ". ")
-        let context = MealStrategyContext(
-            description: description,
-            estimate: draft.estimate,
-            carbsGrams: draft.carbsGrams,
-            suggestion: suggestion,
-            dosing: settings.dosing,
-            therapy: settings.therapy,
-            thresholds: settings.thresholds,
-            latest: latest,
-            forecast: forecast,
-            history: historySummary(history: historyStore, meals: mealStore.load(), settings: settings, forecast: forecast, forecastReview: forecastReview, days: mealStrategyHistoryDays),
-            doseCoverage: doseCoverage,
-            now: Date()
-        )
-        return try await mealStrategist.strategy(for: context, apiKey: apiKey)
     }
 
     func saveMeal(_ meal: Meal) {
@@ -401,27 +365,6 @@ final class BarViewModel {
         lastDoseFetch = nil
     }
 
-    func saveClaudeAPIKey(_ key: String) {
-        try? claudeKeyStore.saveToken(key)
-        hasClaudeAPIKey = true
-    }
-
-    func clearClaudeAPIKey() {
-        try? claudeKeyStore.clearToken()
-        hasClaudeAPIKey = Self.resolveClaudeAPIKey(claudeKeyStore) != nil
-    }
-
-    func makeAskClaudeModel() -> AskClaudeModel {
-        AskClaudeModel(
-            makeContext: { [weak self] in
-                guard let self else { return "" }
-                return historySummary(history: historyStore, meals: mealStore.load(), settings: settingsStore.load(), forecast: forecast, forecastReview: forecastReview)
-            },
-            hasAPIKey: { [weak self] in self?.hasClaudeAPIKey ?? false },
-            apiKey: { [claudeKeyStore] in Self.resolveClaudeAPIKey(claudeKeyStore) }
-        )
-    }
-
     func loadConnections() async throws -> [Connection] {
         guard let credentials = resolveCredentials() else {
             throw LibreLinkUpError.authenticationFailed
@@ -524,10 +467,6 @@ final class BarViewModel {
 
     private func resolveCredentials() -> Credentials? {
         Credentials.fromEnvironment() ?? (try? credentialStore.loadCredentials())
-    }
-
-    private static func resolveClaudeAPIKey(_ store: CredentialStore) -> String? {
-        anthropicAPIKey() ?? (try? store.loadToken())
     }
 
     private func resolveGlookoCredentials() -> Credentials? {

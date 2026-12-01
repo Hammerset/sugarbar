@@ -229,7 +229,6 @@ public struct QuickAction: Identifiable {
     public static func logDose(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Log Dose", systemImage: "syringe", action: action) }
     public static func logMeal(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Log Meal", systemImage: "fork.knife", action: action) }
     public static func planMeal(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Plan Meal", systemImage: "list.bullet.clipboard", action: action) }
-    public static func askClaude(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Ask Claude", systemImage: "bubble.left.and.text.bubble.right", action: action) }
 }
 
 /// The everyday actions as equal-width icon buttons with a short caption.

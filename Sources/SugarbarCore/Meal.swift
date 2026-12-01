@@ -27,14 +27,6 @@ public enum CarbAbsorption: String, Codable, Sendable, CaseIterable {
     case normal
     case slow
 
-    public init(estimate: AbsorptionSpeed?) {
-        switch estimate {
-        case .fast: self = .fast
-        case .slow: self = .slow
-        case .medium, nil: self = .normal
-        }
-    }
-
     public var label: String {
         switch self {
         case .fast: "Fast"
@@ -90,13 +82,13 @@ public struct MealPlan: Equatable, Sendable, Codable {
     }
 }
 
-/// One Meal: the carbs the user confirmed after reviewing Claude's Estimate, or a Meal Plan not eaten yet.
+/// One Meal: the carbs the user logged, or a Meal Plan not eaten yet.
 public struct Meal: Equatable, Sendable, Codable, Identifiable {
     public let id: UUID
     public let timestamp: Date
     public let carbsGrams: Double
     public let summary: String
-    /// Claude's figure before the user's review, when there was an Estimate.
+    /// The carb Estimate an earlier app version made before the user's review, kept on Meals logged with one.
     public let estimatedCarbsGrams: Double?
     public let fatGrams: Double?
     public let proteinGrams: Double?
@@ -202,10 +194,4 @@ public func macroLine(fat: Double?, protein: Double?, energy: Double?, absorptio
     if let energy { parts.append("\(formatGrams(energy)) kcal") }
     if let absorption { parts.append("\(absorption.label) absorption") }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
-}
-
-public let anthropicKeychainServicePrefix = "no.ignite.sugarbar.anthropic"
-
-public func anthropicAPIKey(fromEnvironment environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
-    environment["SUGARBAR_ANTHROPIC_API_KEY"]
 }

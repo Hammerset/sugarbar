@@ -15,7 +15,6 @@ final class GlucoseViewModel {
     private(set) var isGlookoSignedIn: Bool
     private(set) var insulinSyncError: String?
     private(set) var meals: [Meal] = []
-    private(set) var hasClaudeAPIKey: Bool
     private(set) var healthKitError: String?
     private(set) var healthAccess: HealthAccess
     private(set) var forecast: Forecast?
@@ -36,9 +35,6 @@ final class GlucoseViewModel {
     private let mealStore: MealStore
     private let historyStore: HistoryStore
     private let forecastLog: ForecastLogStore
-    private let claudeKeyStore: CredentialStore
-    private let mealAnalyzer: MealAnalyzer
-    private let mealStrategist = MealStrategist(transport: URLSessionTransport())
     private let mealWriter: HealthKitMealWriter
     private let reloadWidgets: () -> Void
     private let alerter = GlucoseAlerter(allowsTimeSensitive: true)
@@ -61,8 +57,6 @@ final class GlucoseViewModel {
         mealStore: MealStore = UserDefaultsMealStore(),
         historyStore: HistoryStore = FileHistoryStore(),
         forecastLog: ForecastLogStore = FileForecastLogStore(),
-        claudeKeyStore: CredentialStore = KeychainStore(servicePrefix: anthropicKeychainServicePrefix),
-        mealAnalyzer: MealAnalyzer = MealAnalyzer(transport: URLSessionTransport()),
         mealWriter: HealthKitMealWriter = HealthKitMealWriter(),
         reloadWidgets: @escaping () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
         syncSettings: SyncSettingsStore = SyncSettingsStore(),
@@ -79,15 +73,12 @@ final class GlucoseViewModel {
         self.mealStore = mealStore
         self.historyStore = historyStore
         self.forecastLog = forecastLog
-        self.claudeKeyStore = claudeKeyStore
-        self.mealAnalyzer = mealAnalyzer
         self.mealWriter = mealWriter
         self.healthAccess = mealWriter.access
         self.reloadWidgets = reloadWidgets
         self.isSignedIn = (try? credentialStore.loadCredentials()) != nil
         self.isGlookoSignedIn = (try? glookoCredentialStore.loadCredentials()) != nil
         self.meals = mealStore.load()
-        self.hasClaudeAPIKey = Self.resolveClaudeAPIKey(claudeKeyStore) != nil
         self.syncSettings = syncSettings
         self.mealMirrorQueue = mealMirrorQueue
         let syncEngine = SyncEngine(
@@ -371,32 +362,6 @@ final class GlucoseViewModel {
         lastDoseFetch = nil
     }
 
-    func saveClaudeAPIKey(_ key: String) {
-        try? claudeKeyStore.saveToken(key)
-        hasClaudeAPIKey = true
-    }
-
-    func clearClaudeAPIKey() {
-        try? claudeKeyStore.clearToken()
-        hasClaudeAPIKey = Self.resolveClaudeAPIKey(claudeKeyStore) != nil
-    }
-
-    func estimateMeal(_ draft: MealDraft) async throws -> MealEstimate {
-        guard let apiKey = Self.resolveClaudeAPIKey(claudeKeyStore) else { throw ClaudeAPIError.invalidAPIKey }
-        return try await mealAnalyzer.estimate(imageJPEG: draft.photoJPEG, note: draft.note, apiKey: apiKey)
-    }
-
-    /// Therapy Settings are edited straight into the shared store, so read it fresh.
-    func makeAskClaudeModel(settingsStore: SettingsStore = UserDefaultsSettingsStore()) -> AskClaudeModel {
-        AskClaudeModel(
-            makeContext: { [weak self, historyStore, mealStore] in
-                historySummary(history: historyStore, meals: mealStore.load(), settings: settingsStore.load(), forecast: self?.forecast, forecastReview: self?.forecastReview)
-            },
-            hasAPIKey: { [weak self] in self?.hasClaudeAPIKey ?? false },
-            apiKey: { [claudeKeyStore] in Self.resolveClaudeAPIKey(claudeKeyStore) }
-        )
-    }
-
     var doseCoverage: DoseCoverage {
         _ = historyRevision
         let now = Date()
@@ -414,30 +379,6 @@ final class GlucoseViewModel {
             insulinOnBoard: forecast?.insulinOnBoard,
             now: Date()
         ))
-    }
-
-    func mealStrategy(for draft: MealDraft, suggestion: DoseSuggestion) async throws -> MealStrategy {
-        guard let apiKey = Self.resolveClaudeAPIKey(claudeKeyStore) else { throw ClaudeAPIError.invalidAPIKey }
-        let description = [draft.summary, draft.note]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-            .joined(separator: ". ")
-        let context = MealStrategyContext(
-            description: description,
-            estimate: draft.estimate,
-            carbsGrams: draft.carbsGrams,
-            suggestion: suggestion,
-            dosing: settings.dosing,
-            therapy: settings.therapy,
-            thresholds: settings.thresholds,
-            latest: latest,
-            forecast: forecast,
-            history: historySummary(history: historyStore, meals: mealStore.load(), settings: settings, forecast: forecast, forecastReview: forecastReview, days: mealStrategyHistoryDays),
-            doseCoverage: doseCoverage,
-            now: Date()
-        )
-        return try await mealStrategist.strategy(for: context, apiKey: apiKey)
     }
 
     /// Only eaten Meals reach Apple Health; a plan turned into the eaten Meal is written then.
@@ -519,10 +460,6 @@ final class GlucoseViewModel {
             if case LibreLinkUpError.rateLimited = error { return .rateLimited }
             return .transientFailure
         }
-    }
-
-    private static func resolveClaudeAPIKey(_ store: CredentialStore) -> String? {
-        anthropicAPIKey() ?? (try? store.loadToken())
     }
 
     private func refreshDosesIfDue() async {

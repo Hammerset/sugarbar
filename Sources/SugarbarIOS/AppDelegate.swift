@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         ForegroundNotificationPresenter.shared.install()
+        removeStoredClaudeAPIKey()
         BGTaskScheduler.shared.register(forTaskWithIdentifier: backgroundRefreshTaskIdentifier, using: nil) { task in
             handleBackgroundRefresh(task as! BGAppRefreshTask)
         }
