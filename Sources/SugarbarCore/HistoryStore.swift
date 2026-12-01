@@ -73,15 +73,21 @@ struct DoseTombstone: Codable {
 /// LibreLinkUp and Glooko stamp the same sensor Reading a few seconds apart.
 public let duplicateReadingTolerance: TimeInterval = 30
 
-@discardableResult
-func insertReading(_ reading: Reading, into sorted: inout [Reading]) -> Bool {
+/// Where a Reading belongs in `sorted`, or nil when one that close is already there.
+func insertionIndex(of reading: Reading, in sorted: [Reading]) -> Int? {
     let index = sorted.partitioningIndex { $0.timestamp >= reading.timestamp }
     if index < sorted.count, sorted[index].timestamp.timeIntervalSince(reading.timestamp) <= duplicateReadingTolerance {
-        return false
+        return nil
     }
     if index > 0, reading.timestamp.timeIntervalSince(sorted[index - 1].timestamp) <= duplicateReadingTolerance {
-        return false
+        return nil
     }
+    return index
+}
+
+@discardableResult
+func insertReading(_ reading: Reading, into sorted: inout [Reading]) -> Bool {
+    guard let index = insertionIndex(of: reading, in: sorted) else { return false }
     sorted.insert(reading, at: index)
     return true
 }
@@ -153,8 +159,9 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
                     MonthKey(reading.timestamp.addingTimeInterval(-duplicateReadingTolerance)),
                     MonthKey(reading.timestamp.addingTimeInterval(duplicateReadingTolerance)),
                 ]).subtracting([key])
-                if neighbours.contains(where: { isDuplicate(reading, in: loadedReadings($0)) }) { continue }
-                var month = loadedReadings(key)
+                if neighbours.contains(where: { insertionIndex(of: reading, in: loadedReadings($0)) == nil }) { continue }
+                // Taken out of the cache so the insert mutates in place instead of copying the month.
+                var month = readingMonths.removeValue(forKey: key) ?? readReadings(key)
                 if insertReading(reading, into: &month) {
                     added[key, default: []].append(reading)
                 }
@@ -171,6 +178,8 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
     public func append(doses: [InsulinDose]) -> Int {
         lock.withLock {
             var added: [MonthKey: [InsulinDose]] = [:]
+            let months = doses.isEmpty ? [] : storedMonths(prefix: "doses-")
+            let encoder = JSONEncoder()
             for dose in doses {
                 let key = MonthKey(dose.timestamp)
                 var month = loadedDoses(key)
@@ -179,8 +188,14 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
                 doseMonths[key] = month
                 deletionMonths[key]?[dose.id] = nil
                 added[key, default: []].append(dose)
+                for other in months where other != key && loadedDoses(other)[dose.id] != nil {
+                    doseMonths[other]?[dose.id] = nil
+                    // No time: the Dose moved to another month, it was not deleted.
+                    if let line = try? encoder.encode(DoseTombstone(deletedDoseId: dose.id, timestamp: nil)) {
+                        appendLines([String(decoding: line, as: UTF8.self)], to: dosesFile(other))
+                    }
+                }
             }
-            let encoder = JSONEncoder()
             for (key, rows) in added {
                 let lines = rows.compactMap { (try? encoder.encode($0)).map { String(decoding: $0, as: UTF8.self) } }
                 appendLines(lines, to: dosesFile(key))
@@ -285,18 +300,18 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
         return Set(onDisk + cached).sorted { ($0.year, $0.month) < ($1.year, $1.month) }
     }
 
-    private func isDuplicate(_ reading: Reading, in month: [Reading]) -> Bool {
-        var copy = month
-        return !insertReading(reading, into: &copy)
-    }
-
     private func loadedReadings(_ key: MonthKey) -> [Reading] {
         if let cached = readingMonths[key] { return cached }
+        let month = readReadings(key)
+        readingMonths[key] = month
+        return month
+    }
+
+    private func readReadings(_ key: MonthKey) -> [Reading] {
         var month: [Reading] = []
         for line in lines(of: readingsFile(key)) {
             if let reading = decodeReadingLine(line) { insertReading(reading, into: &month) }
         }
-        readingMonths[key] = month
         return month
     }
 
@@ -327,9 +342,15 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
 
     private func appendLines(_ lines: [String], to file: URL) {
         guard !lines.isEmpty else { return }
-        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
-        if let handle = try? FileHandle(forWritingTo: file) {
+        var data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        if let handle = try? FileHandle(forUpdating: file) {
             defer { try? handle.close() }
+            // A write cut short leaves a line without its newline, which would swallow the next one.
+            if let end = try? handle.seekToEnd(), end > 0,
+               (try? handle.seek(toOffset: end - 1)) != nil,
+               let last = try? handle.read(upToCount: 1), last != Data([0x0A]) {
+                data.insert(0x0A, at: 0)
+            }
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
         } else {

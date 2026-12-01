@@ -15,14 +15,8 @@ struct MacStorage {
             into: defaults
         )
         let history = FileHistoryStore()
-        let wiped = sharedDefaultsLookWiped(defaults, historyHasData: history.earliestReadingDate() != nil)
-        let gate = StoreWriteGate(open: !wiped)
-        return MacStorage(
-            settings: GatedSettingsStore(UserDefaultsSettingsStore(defaults: defaults), gate: gate),
-            meals: GatedMealStore(UserDefaultsMealStore(defaults: defaults), gate: gate),
-            history: history,
-            gate: gate
-        )
+        let gated = GatedStorage(defaults: defaults, historyHasData: history.earliestReadingDate() != nil)
+        return MacStorage(settings: gated.settings, meals: gated.meals, history: history, gate: gated.gate)
     }
 
     /// Returns false when the user chose to quit rather than start from empty Settings and Meals.
@@ -30,12 +24,9 @@ struct MacStorage {
         guard !gate.isOpen else { return true }
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Settings and Meals are missing"
-        alert.informativeText = """
-            Sugarbar found no Settings or Meals, but your History has data, so they were probably wiped \
-            or can't be read. Nothing has been saved over them. Quit to restore a backup first, or start \
-            with default Settings and no Meals.
-            """
+        alert.messageText = GatedStorage.emptyStorageTitle
+        alert.informativeText = GatedStorage.emptyStorageMessage
+            + " Quit to restore a backup first, or start with default Settings and no Meals."
         alert.addButton(withTitle: "Quit")
         alert.addButton(withTitle: "Start with Defaults")
         NSApp.activate(ignoringOtherApps: true)

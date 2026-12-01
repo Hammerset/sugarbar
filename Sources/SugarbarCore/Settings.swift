@@ -40,9 +40,22 @@ public struct Settings: Equatable, Sendable {
     )
 }
 
+public enum SettingsSection: Sendable {
+    case thresholds, therapy, dosing, alerts, therapyLearning
+}
+
 public protocol SettingsStore: Sendable {
     func load() -> Settings
     func save(_ settings: Settings)
+    /// False when the section reads as defaults only because nothing readable is stored for it.
+    func hasStored(_ section: SettingsSection) -> Bool
+    /// A token Sync leaves beside the settings: finding it gone later means the store was wiped or replaced.
+    func syncMarker() -> String?
+    func setSyncMarker(_ marker: String)
+}
+
+public extension SettingsStore {
+    func hasStored(_ section: SettingsSection) -> Bool { true }
 }
 
 /// UserDefaults-backed store. Reads are defensive: a missing key falls back to the
@@ -60,6 +73,7 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         static let alerts = "alerts.settings"
         static let therapyLearning = "therapy.learning"
         static let dosing = "dosing.settings"
+        static let syncMarker = "sync.settingsMarker"
     }
 
     private let defaults: UserDefaults
@@ -105,6 +119,29 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         }
     }
 
+    public func syncMarker() -> String? { defaults.string(forKey: Key.syncMarker) }
+
+    public func setSyncMarker(_ marker: String) { defaults.set(marker, forKey: Key.syncMarker) }
+
+    public func hasStored(_ section: SettingsSection) -> Bool {
+        func decodes<T: Decodable>(_ type: T.Type, _ key: String) -> Bool {
+            defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) } != nil
+        }
+        switch section {
+        case .thresholds:
+            return defaults.object(forKey: Key.urgentLow) != nil && Thresholds.validated(
+                urgentLow: defaults.double(forKey: Key.urgentLow),
+                low: defaults.double(forKey: Key.low),
+                high: defaults.double(forKey: Key.high),
+                urgentHigh: defaults.double(forKey: Key.urgentHigh)
+            ) != nil
+        case .therapy: return defaults.object(forKey: "therapy.insulinDuration") != nil
+        case .dosing: return decodes(DosingSettings.self, Key.dosing)
+        case .alerts: return decodes(AlertSettings.self, Key.alerts)
+        case .therapyLearning: return decodes(TherapyLearning.self, Key.therapyLearning)
+        }
+    }
+
     private func loadTherapyLearning() -> TherapyLearning {
         guard let data = defaults.data(forKey: Key.therapyLearning) else { return .default }
         return (try? JSONDecoder().decode(TherapyLearning.self, from: data)) ?? .default
@@ -140,10 +177,15 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
 public final class InMemorySettingsStore: SettingsStore, @unchecked Sendable {
     private let lock = NSLock()
     private var settings: Settings
+    private var marker: String?
 
     public init(_ settings: Settings = .default) {
         self.settings = settings
     }
+
+    public func syncMarker() -> String? { lock.withLock { marker } }
+
+    public func setSyncMarker(_ marker: String) { lock.withLock { self.marker = marker } }
 
     public func load() -> Settings {
         lock.withLock { settings }

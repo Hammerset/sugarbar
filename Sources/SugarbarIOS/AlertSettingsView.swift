@@ -6,7 +6,7 @@ struct AlertSettingsView: View {
     private let settingsStore: SettingsStore
     @State private var alerts: AlertSettings
 
-    init(settingsStore: SettingsStore = UserDefaultsSettingsStore()) {
+    init(settingsStore: SettingsStore = IOSStorage.gated.settings) {
         self.settingsStore = settingsStore
         _alerts = State(initialValue: settingsStore.load().alerts)
     }

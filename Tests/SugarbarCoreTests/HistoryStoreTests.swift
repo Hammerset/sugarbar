@@ -44,6 +44,22 @@ import Testing
         #expect(reopened.doses(in: monthEnd.addingTimeInterval(-60)...monthEnd) == [edited])
         #expect(reopened.glookoCursor() == monthEnd)
     }
+
+    @Test func aDoseStoredAgainInAnotherMonthLeavesNoCopyBehind() {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FileHistoryStore(directory: directory)
+        let entryId = UUID()
+        let dose = InsulinDose.manual(kind: .bolus, units: 4, timestamp: monthEnd, insulinName: nil, entryId: entryId)
+        let moved = InsulinDose.manual(kind: .bolus, units: 4, timestamp: monthEnd.addingTimeInterval(3600), insulinName: nil, entryId: entryId)
+
+        store.append(doses: [dose])
+        store.append(doses: [moved])
+
+        #expect(store.allDoses() == [moved])
+        let reopened = FileHistoryStore(directory: directory)
+        #expect(reopened.allDoses() == [moved])
+        #expect(reopened.doseDeletions().isEmpty)
+    }
 }
 
 @Suite struct GlookoHistorySyncTests {
