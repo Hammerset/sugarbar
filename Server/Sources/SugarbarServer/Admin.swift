@@ -9,6 +9,7 @@ public enum AdminCommand {
     case revokeTokens(account: String)
     case setGlooko(account: String, email: String, password: String)
     case removeGlooko(account: String)
+    case resendGlooko(account: String, ids: [String])
 
     public static let usage = """
         usage: sugarbar-server [serve]
@@ -18,6 +19,7 @@ public enum AdminCommand {
                sugarbar-server revoke-token <name>     revoke every token of an account
                sugarbar-server set-glooko <name> <email>   store the Glooko login for an account (password on stdin)
                sugarbar-server remove-glooko <name>    forget the Glooko login of an account
+               sugarbar-server resend-glooko <name> <record-id>...   send these Meals or manual Doses to Glooko again, even older ones
         """
 
     public init?(arguments: [String]) {
@@ -27,6 +29,7 @@ public enum AdminCommand {
         case ("list-accounts", 1): self = .listAccounts
         case ("revoke-token", 2): self = .revokeTokens(account: arguments[1])
         case ("remove-glooko", 2): self = .removeGlooko(account: arguments[1])
+        case ("resend-glooko", 3...): self = .resendGlooko(account: arguments[1], ids: Array(arguments.dropFirst(2)))
         default: return nil
         }
     }
@@ -109,6 +112,12 @@ public enum AdminCommand {
         case .removeGlooko(let name):
             try Self.credentialsFile(configuration).set(account: name, credentials: nil)
             return "removed the Glooko login of \(name)"
+        case .resendGlooko(let name, let ids):
+            let accountId = try await Self.accountId(name, db: db, logger: logger)
+            let lines = try await db.withTransaction(logger: logger) { connection in
+                try await GlookoBridge.resend(accountId: accountId, sourceIds: ids, on: connection, logger: logger)
+            }
+            return (lines + ["the bridge sends them on its next tick"]).joined(separator: "\n")
         }
     }
 

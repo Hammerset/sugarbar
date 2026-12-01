@@ -85,7 +85,7 @@ actor GlookoBridge: Service {
         var summaryFingerprint: String?
     }
 
-    private struct Settings: Decodable {
+    struct Settings: Decodable {
         var enabled: Bool?
         var timeZone: String?
     }
@@ -329,7 +329,8 @@ actor GlookoBridge: Service {
                     try await saveAndPublish(accountId, &link)
                     continue
                 }
-                if !link.written {
+                let firstWrite = !link.written
+                if firstWrite {
                     link.written = true
                     try await saveAndPublish(accountId, &link)
                 }
@@ -341,6 +342,8 @@ actor GlookoBridge: Service {
                     link.attempts += 1
                     if case .rejected = error {
                         link.status = "failed"
+                        // A 422 stores nothing, so an entry first tried now has no Glooko copy to delete later.
+                        if firstWrite { link.written = false }
                         try await saveAndPublish(accountId, &link)
                         continue
                     }
@@ -358,6 +361,54 @@ actor GlookoBridge: Service {
                 try await saveAndPublish(accountId, &link)
             }
         }
+    }
+
+    /// Queues named Meals and manual Doses for sending again, including ones older than `push_from`
+    /// or that Glooko rejected. Returns one line per id.
+    static func resend(accountId: Int64, sourceIds: [String], on connection: PostgresConnection, logger: Logger, now: Date = Date()) async throws -> [String] {
+        var timeZone = TimeZone.current
+        for try await payload in try await connection.query(
+            "SELECT payload::text FROM records WHERE account_id = \(accountId) AND kind = \(settingsKind) AND id = 'default' AND NOT deleted",
+            logger: logger
+        ).decode(String.self) {
+            if let identifier = (try? JSONDecoder().decode(Settings.self, from: Data(payload.utf8)))?.timeZone, let zone = TimeZone(identifier: identifier) {
+                timeZone = zone
+            }
+        }
+        let wallClock = GlookoWallClock(timeZone: timeZone)
+        var lines: [String] = []
+        for sourceId in sourceIds {
+            var record: (kind: String, payload: String)?
+            for try await row in try await connection.query(
+                "SELECT kind, payload::text FROM records WHERE account_id = \(accountId) AND id = \(sourceId) AND kind IN ('meal', 'manualDose') AND NOT deleted",
+                logger: logger
+            ).decode((String, String).self) {
+                record = row
+            }
+            guard let record else { throw ConfigurationError.invalid("no Meal or manual Dose with id \(sourceId)") }
+            let existing = try await GlookoLink.select(
+                "WHERE account_id = \(accountId) AND source_kind = \(record.kind) AND source_id = \(sourceId)",
+                on: connection, logger: logger
+            ).first
+            let guid = existing?.guid ?? GlookoItems.guid(for: record.kind, id: sourceId)
+            guard let item = GlookoItems.item(
+                sourceKind: record.kind, payload: try? JSONDecoder().decode(JSONValue.self, from: Data(record.payload.utf8)), guid: guid,
+                mealGuid: existing?.desired.fields["mealGuid"]?.stringValue, wallClock: wallClock
+            ) else { throw ConfigurationError.invalid("\(sourceId) is not something Sugarbar sends to Glooko") }
+            guard existing?.removalReason == nil else { throw ConfigurationError.invalid("\(sourceId) was removed: \(existing?.removalReason ?? "")") }
+            var link = existing ?? GlookoLink(sourceKind: record.kind, sourceId: sourceId, guid: guid, origin: "sugarbar", desired: item, eventAt: item.eventAt)
+            link.desired = item
+            link.desiredFingerprint = item.fingerprint
+            link.eventAt = item.eventAt
+            link.pushedFingerprint = nil
+            link.status = "pending"
+            link.attempts = 0
+            link.lastError = nil
+            link.nextAttemptAt = now
+            try await link.upsert(accountId: accountId, on: connection, logger: logger)
+            lines.append("\(sourceId)\t\(wallClock.format(item.eventAt))\tqueued")
+        }
+        return lines
     }
 
     // MARK: Pen doses superseding manual ones

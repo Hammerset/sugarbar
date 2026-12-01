@@ -292,21 +292,26 @@ actor GlookoClient {
         }
     }
 
-    /// Glooko's 422 names the fields it refused; values are left out so no health data is logged.
-    private static func summary(of body: Data) -> String {
+    /// Glooko's 422 is either `{"error": "found unpermitted parameters: :type"}` or per-field `errors`;
+    /// field values are left out so no health data is logged.
+    static func summary(of body: Data) -> String {
         guard let json = try? JSONDecoder().decode(JSONValue.self, from: body) else { return "HTTP 422" }
         var fields: Set<String> = []
+        var messages: [String] = []
         func collect(_ value: JSONValue) {
             switch value {
             case .object(let object):
                 if case .object(let errors)? = object["errors"] { fields.formUnion(errors.keys) }
+                if let message = object["error"]?.stringValue, !messages.contains(message) { messages.append(message) }
                 object.values.forEach(collect)
             case .array(let array): array.forEach(collect)
             default: break
             }
         }
         collect(json)
-        return fields.isEmpty ? "HTTP 422" : "invalid " + fields.sorted().joined(separator: ", ")
+        var parts = messages.map { String($0.prefix(300)) }
+        if !fields.isEmpty { parts.append("invalid " + fields.sorted().joined(separator: ", ")) }
+        return parts.isEmpty ? "HTTP 422" : "HTTP 422, " + parts.joined(separator: "; ")
     }
 
     private static func origin(of url: URL) -> String? {
