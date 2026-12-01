@@ -1,14 +1,25 @@
 import Foundation
 
 /// The OAuth 2.1 authorization server is on only when the server knows its public HTTPS URL,
-/// because the issuer, the resource and every metadata URL are built from it.
+/// because the issuer, the resource and every metadata URL are built from it. TLS is the
+/// platform's job (Cloud Run, or a reverse proxy); the server itself speaks plain HTTP.
 public struct OAuthConfiguration: Sendable {
     public let publicURL: String
     public var accessTokenLifetime: TimeInterval = 3600
     public var refreshTokenLifetime: TimeInterval = 30 * 24 * 3600
     public var codeLifetime: TimeInterval = 300
-    public var loginFailuresAllowed = 10
-    public var loginFailureWindow: Duration = .seconds(15 * 60)
+    /// Static account tokens on `/mcp` too, not only OAuth tokens (`MCP_ACCOUNT_TOKENS=allow`).
+    public var allowAccountTokens = false
+    public var limits = Limits()
+
+    public struct Limits: Sendable {
+        public var loginFailuresPerAccount = 10
+        public var loginFailuresTotal = 50
+        public var loginFailureWindow: Duration = .seconds(15 * 60)
+        public var authorizePerMinute = 60
+        public var tokenPerMinute = 60
+        public var mcpPerMinute = 600
+    }
 
     public init(publicURL: String) throws {
         guard let components = URLComponents(string: publicURL),
@@ -24,7 +35,6 @@ public struct OAuthConfiguration: Sendable {
 
     var issuer: String { publicURL }
     var resource: String { publicURL + "/mcp" }
-    var host: String { URLComponents(string: publicURL)!.host! }
     var resourceMetadataURL: String { publicURL + "/.well-known/oauth-protected-resource/mcp" }
     var authorizationEndpoint: String { publicURL + "/oauth/authorize" }
     var tokenEndpoint: String { publicURL + "/oauth/token" }

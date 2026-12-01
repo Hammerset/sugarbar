@@ -12,7 +12,7 @@ import PostgresNIO
 /// refresh grants. Clients are Claude's published Client ID Metadata Documents only.
 struct OAuthRoutes: Sendable {
     let store: OAuthStore
-    let limiter: RateLimiter
+    let limits: RateLimits
     var configuration: OAuthConfiguration { store.configuration }
 
     static let scope = "mcp"
@@ -94,7 +94,9 @@ struct OAuthRoutes: Sendable {
     }
 
     func authorizePage(request: Request, context: AppContext) async throws -> Response {
-        guard limiter.allow("authorize", limit: 60, per: .seconds(60)) else { return page(.tooManyRequests, message: "Too many requests. Try again in a minute.") }
+        guard try await limits.allow("authorize", limit: configuration.limits.authorizePerMinute, per: .seconds(60), logger: context.logger) else {
+            return page(.tooManyRequests, message: "Too many requests. Try again in a minute.")
+        }
         let parameters = Dictionary(request.uri.queryParameters.map { (String($0.key), String($0.value)) }, uniquingKeysWith: { first, _ in first })
         switch validate(parameters) {
         case .page(let message): return page(.badRequest, message: message)
@@ -104,7 +106,9 @@ struct OAuthRoutes: Sendable {
     }
 
     func authorizeSubmit(request: Request, context: AppContext) async throws -> Response {
-        guard limiter.allow("authorize", limit: 60, per: .seconds(60)) else { return page(.tooManyRequests, message: "Too many requests. Try again in a minute.") }
+        guard try await limits.allow("authorize", limit: configuration.limits.authorizePerMinute, per: .seconds(60), logger: context.logger) else {
+            return page(.tooManyRequests, message: "Too many requests. Try again in a minute.")
+        }
         let form = try await Self.form(request)
         let authorization: AuthorizationRequest
         switch validate(form) {
@@ -115,11 +119,15 @@ struct OAuthRoutes: Sendable {
         if form["decision"] == "deny" {
             return redirect(to: authorization.redirectURI, ["error": "access_denied", "state": authorization.state])
         }
-        if limiter.exhausted("login-failure", limit: configuration.loginFailuresAllowed, per: configuration.loginFailureWindow) {
+        let account = form["account"] ?? ""
+        let window = configuration.limits.loginFailureWindow
+        let accountKey = "login-failure:" + String(account.prefix(100))
+        let accountFailures = try await limits.count(accountKey, per: window, logger: context.logger)
+        let totalFailures = try await limits.count("login-failure", per: window, logger: context.logger)
+        if accountFailures >= configuration.limits.loginFailuresPerAccount || totalFailures >= configuration.limits.loginFailuresTotal {
             context.logger.warning("sign-in refused: too many failed attempts")
             return loginPage(authorization, parameters: form, error: "Too many failed sign-ins. Try again in 15 minutes.", status: .tooManyRequests)
         }
-        let account = form["account"] ?? ""
         let password = form["password"] ?? ""
         let stored = try await store.passwordHash(account: account, logger: context.logger)
         let accepted: Bool
@@ -130,7 +138,8 @@ struct OAuthRoutes: Sendable {
             accepted = false
         }
         guard accepted, let stored else {
-            limiter.record("login-failure")
+            try await limits.record(accountKey, per: window, logger: context.logger)
+            try await limits.record("login-failure", per: window, logger: context.logger)
             context.logger.warning("sign-in failed")
             return loginPage(authorization, parameters: form, error: "Wrong account or password.", status: .unauthorized)
         }
@@ -144,7 +153,7 @@ struct OAuthRoutes: Sendable {
 
 
     func token(request: Request, context: AppContext) async throws -> Response {
-        guard limiter.allow("token", limit: 60, per: .seconds(60)) else {
+        guard try await limits.allow("token", limit: configuration.limits.tokenPerMinute, per: .seconds(60), logger: context.logger) else {
             return tokenError(.tooManyRequests, "slow_down", "too many token requests")
         }
         let form = try await Self.form(request)

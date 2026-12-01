@@ -55,31 +55,30 @@ struct RPCError: Error {
     let message: String
 }
 
-/// Guards `/mcp`. Locally, browsers are refused by their `Origin` (DNS rebinding, as the transport
-/// spec requires) and the account tokens work. Through the tunnel only OAuth access tokens are
-/// accepted, so a static token that leaks cannot be used from the internet, and the 401 challenge
-/// points at the protected resource metadata where Claude starts its sign-in.
+/// Guards `/mcp`. Without `PUBLIC_URL` (a server on the Mac) it takes the account tokens and
+/// refuses every request with an `Origin` (DNS rebinding, as the transport spec requires). On a
+/// public URL it takes OAuth access tokens only, unless account tokens are allowed explicitly,
+/// lets Claude's origins through, and the 401 challenge points at the protected resource
+/// metadata where Claude starts its sign-in.
 struct MCPGuardMiddleware: RouterMiddleware {
     let db: PostgresClient
     let oauth: OAuthStore?
-    let limiter: RateLimiter
+    let limits: RateLimits
 
     static let allowedOrigins: Set<String> = ["https://claude.ai", "https://claude.com"]
-    static let connectingIP = HTTPField.Name("Cf-Connecting-IP")!
 
     func handle(_ request: Request, context: AppContext, next: (Request, AppContext) async throws -> Response) async throws -> Response {
-        let remote = isRemote(request)
-        if let origin = request.headers[.origin], !(remote && allows(origin: origin)) {
+        if let origin = request.headers[.origin], !allows(origin: origin) {
             context.logger.warning("mcp request refused by origin", metadata: ["origin": "\(origin.prefix(100))"])
             throw APIError(.forbidden, "requests from browsers are not accepted")
         }
-        if remote, !limiter.allow("mcp", limit: 600, per: .seconds(60)) {
+        if let oauth, !(try await limits.allow("mcp", limit: oauth.configuration.limits.mcpPerMinute, per: .seconds(60), logger: context.logger)) {
             throw APIError(.tooManyRequests, "too many requests")
         }
         guard let token = bearerToken(request) else { return try challenge(request: request, context: context, error: nil) }
         if let oauth, let accountId = try await oauth.account(forAccessToken: token, logger: context.logger) {
             context.account.id = accountId
-        } else if !remote, let accountId = try await staticTokenAccount(token, logger: context.logger) {
+        } else if oauth?.configuration.allowAccountTokens ?? true, let accountId = try await staticTokenAccount(token, logger: context.logger) {
             context.account.id = accountId
         } else {
             return try challenge(request: request, context: context, error: "invalid_token")
@@ -87,15 +86,9 @@ struct MCPGuardMiddleware: RouterMiddleware {
         return try await next(request, context)
     }
 
-    func isRemote(_ request: Request) -> Bool {
-        guard let oauth else { return false }
-        if request.headers[Self.connectingIP] != nil { return true }
-        let host = request.head.authority ?? ""
-        return host.split(separator: ":").first.map { $0.lowercased() == oauth.configuration.host } ?? false
-    }
-
     private func allows(origin: String) -> Bool {
-        Self.allowedOrigins.contains(origin) || origin == oauth?.configuration.publicURL
+        guard let oauth else { return false }
+        return Self.allowedOrigins.contains(origin) || origin == oauth.configuration.publicURL
     }
 
     private func bearerToken(_ request: Request) -> String? {

@@ -36,7 +36,9 @@ public struct ServerConfiguration: Sendable {
             configuration.glooko.signInURL = url
         }
         if let publicURL = environment["PUBLIC_URL"], !publicURL.isEmpty {
-            configuration.oauth = try OAuthConfiguration(publicURL: publicURL)
+            var oauth = try OAuthConfiguration(publicURL: publicURL)
+            oauth.allowAccountTokens = environment["MCP_ACCOUNT_TOKENS"] == "allow"
+            configuration.oauth = oauth
         }
         return configuration
     }
@@ -62,13 +64,13 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     authenticated.post("doses") { request, context in try await Doses.upload(request: request, context: context, db: db) }
     authenticated.get("doses") { request, context in try await Doses.list(request: request, context: context, db: db) }
 
-    let limiter = RateLimiter()
+    let limits = RateLimits(db: db)
     let oauth = configuration.oauth.map { OAuthStore(db: db, configuration: $0) }
     if let oauth {
-        OAuthRoutes(store: oauth, limiter: limiter).register(on: router)
+        OAuthRoutes(store: oauth, limits: limits).register(on: router)
     }
 
-    let mcp = router.group("mcp").add(middleware: MCPGuardMiddleware(db: db, oauth: oauth, limiter: limiter))
+    let mcp = router.group("mcp").add(middleware: MCPGuardMiddleware(db: db, oauth: oauth, limits: limits))
     mcp.post { request, context in try await MCPTransport.post(request: request, context: context, db: db) }
     mcp.get { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
     mcp.delete { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
