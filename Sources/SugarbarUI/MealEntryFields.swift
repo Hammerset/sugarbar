@@ -6,12 +6,8 @@ public enum MealEntryMode: Hashable {
     case log
 }
 
-/// A Meal being planned, logged or edited: an optional photo and description for the Estimate, the user's
-/// reviewed figures, and while planning the dose the user settled on.
+/// A Meal being planned, logged or edited: the user's figures and, while planning, the dose they settled on.
 public struct MealDraft: Equatable {
-    public var photoJPEG: Data?
-    public var note: String
-    public var estimate: MealEstimate?
     public var carbsGrams: Double
     public var summary: String
     public var timestamp: Date
@@ -26,14 +22,10 @@ public struct MealDraft: Equatable {
     public var nowUnits: Double
     public var takenUnits: Double
     public var suggestedUnits: Double?
-    public var strategy: MealStrategy?
     public private(set) var hasEditedUnits: Bool
     public private(set) var editing: Meal?
 
     public init() {
-        photoJPEG = nil
-        note = ""
-        estimate = nil
         carbsGrams = 0
         summary = ""
         timestamp = Date()
@@ -48,7 +40,6 @@ public struct MealDraft: Equatable {
         nowUnits = 0
         takenUnits = 0
         suggestedUnits = nil
-        strategy = nil
         hasEditedUnits = false
         editing = nil
     }
@@ -79,7 +70,6 @@ public struct MealDraft: Equatable {
     public init(eating meal: Meal, now: Date = Date()) {
         self.init(editing: meal)
         timestamp = now
-        note = meal.summary
     }
 
     /// After a save mid-plan (logging part of the dose), so later saves update the same Meal.
@@ -87,33 +77,9 @@ public struct MealDraft: Equatable {
         editing = meal
     }
 
-    public var canEstimate: Bool {
-        photoJPEG != nil || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     public var isValid: Bool { carbsGrams > 0 && carbsGrams <= maxMealCarbsGrams }
 
     public var isEditingPlan: Bool { editing?.isPlanned == true }
-
-    /// False when the data is not an image ImageIO can read.
-    public mutating func setPhoto(_ imageData: Data) -> Bool {
-        guard let jpeg = mealPhotoJPEG(from: imageData) else { return false }
-        photoJPEG = jpeg
-        estimate = nil
-        return true
-    }
-
-    public mutating func apply(_ estimate: MealEstimate) {
-        self.estimate = estimate
-        carbsGrams = estimate.carbsGrams.rounded()
-        estimatedCarbsGrams = estimate.carbsGrams
-        fatGrams = estimate.fatGrams
-        proteinGrams = estimate.proteinGrams
-        energyKcal = estimate.energyKcal
-        absorption = estimate.absorption
-        carbAbsorption = CarbAbsorption(estimate: estimate.absorption)
-        if summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { summary = estimate.summary }
-    }
 
     /// Follows the app's calculation until the user types their own amount.
     public mutating func adoptSuggestion(_ units: Double?) {
@@ -129,17 +95,7 @@ public struct MealDraft: Equatable {
         if !splitsDose { nowUnits = plannedUnits }
     }
 
-    public mutating func apply(_ strategy: MealStrategy, penStep: Double) {
-        self.strategy = strategy
-        if let split = strategy.split, takenUnits == 0 {
-            splitsDose = true
-            let total = max(plannedUnits, 0)
-            let share = split.nowUnits / max(split.nowUnits + split.laterUnits, 0.001)
-            nowUnits = roundDown(total * share, toStep: penStep)
-        }
-    }
-
-    /// What "Log dose" prefills: the rest of the plan once some is logged, the first part of a split, or the whole dose.
+/// What "Log dose" prefills: the rest of the plan once some is logged, the first part of a split, or the whole dose.
     public var unitsToLogNow: Double {
         if takenUnits > 0 { return max(0, plannedUnits - takenUnits) }
         return splitsDose ? min(nowUnits, plannedUnits) : plannedUnits
@@ -151,14 +107,12 @@ public struct MealDraft: Equatable {
         guard splitsDose else { return nil }
         let later = takenUnits > 0 ? remainingUnits : max(0, plannedUnits - nowUnits)
         guard later > 0 else { return nil }
-        let when = strategy?.split?.laterAfterMinutes.map { "about \($0) min after starting to eat" } ?? "later"
-        return "\(formatUnits(later)) u \(when)"
+        return "\(formatUnits(later)) u later"
     }
 
     public func meal(state: MealState) -> Meal? {
         guard isValid else { return nil }
         let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let plan: MealPlan? = plannedUnits > 0 || takenUnits > 0
             ? MealPlan(
                 carbsGrams: editing?.plan?.carbsGrams ?? carbsGrams,
@@ -166,7 +120,7 @@ public struct MealDraft: Equatable {
                 takenUnits: takenUnits,
                 suggestedUnits: suggestedUnits,
                 firstUnits: splitsDose ? min(nowUnits, plannedUnits) : nil,
-                strategy: strategy?.summaryLine ?? editing?.plan?.strategy,
+                strategy: editing?.plan?.strategy,
                 laterNote: laterNote
             )
             : editing?.plan
@@ -174,7 +128,7 @@ public struct MealDraft: Equatable {
             id: editing?.id ?? UUID(),
             timestamp: timestamp,
             carbsGrams: carbsGrams,
-            summary: trimmed.isEmpty ? (fallback.isEmpty ? "Meal" : String(fallback.prefix(80))) : trimmed,
+            summary: trimmed.isEmpty ? "Meal" : trimmed,
             estimatedCarbsGrams: estimatedCarbsGrams,
             fatGrams: fatGrams,
             proteinGrams: proteinGrams,
@@ -211,16 +165,8 @@ public struct MealReviewFields: View {
             }
             .font(.title3.weight(.semibold))
         }
-        if let estimated = draft.estimatedCarbsGrams, formatGrams(estimated) != formatGrams(draft.carbsGrams) {
-            Text("Claude estimated \(formatGrams(estimated)) g")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        if let macros = macroLine(fat: draft.fatGrams, protein: draft.proteinGrams, energy: draft.energyKcal, absorption: draft.absorption) {
-            Text(macros.prefix(1).uppercased() + macros.dropFirst())
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
+        gramsRow("Fat", value: $draft.fatGrams)
+        gramsRow("Protein", value: $draft.proteinGrams)
         TextField("Description", text: $draft.summary)
         Picker("Absorption", selection: $draft.carbAbsorption) {
             ForEach(CarbAbsorption.allCases, id: \.self) { speed in
@@ -242,29 +188,19 @@ public struct MealReviewFields: View {
         )
     }
 
-    public static let note = "Claude's Estimate is a starting point — check the grams before saving."
     static let absorptionHelp = "Slow for pasta, pizza, creamy or fatty dishes (1.5× your carb absorption time); fast for juice, sweets or white bread (half of it)."
-}
 
-public struct MealEstimateDetails: View {
-    let estimate: MealEstimate
-
-    public init(estimate: MealEstimate) {
-        self.estimate = estimate
-    }
-
-    public var body: some View {
-        ForEach(estimate.items, id: \.self) { item in
-            Text(item)
+    private func gramsRow(_ label: String, value: Binding<Double?>) -> some View {
+        LabeledContent(label) {
+            HStack {
+                TextField("Optional", value: value, format: .number.precision(.fractionLength(0)))
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 70)
+                    .decimalKeyboard()
+                Text("g").foregroundStyle(.secondary)
+            }
         }
-        if !estimate.assumptions.isEmpty {
-            Text("Assumed: " + estimate.assumptions.joined(separator: "; "))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        Text("Confidence: \(estimate.confidence)")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
     }
 }
 

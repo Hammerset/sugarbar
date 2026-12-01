@@ -43,15 +43,6 @@ struct SettingsScreen: View {
                     Text("Accounts & Sync")
                 }
                 healthSection
-                Section {
-                    claudeRow
-                } header: {
-                    Text("Claude")
-                } footer: {
-                    if !model.hasClaudeAPIKey {
-                        Text("Add a key to estimate carbs from a photo or description and to ask Claude about your data. You confirm every Estimate before the meal is saved to Apple Health.")
-                    }
-                }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -117,24 +108,6 @@ struct SettingsScreen: View {
         case .allowed: "On"
         case .denied: "Off"
         case .notDetermined, .unavailable: "Not set up"
-        }
-    }
-
-    @ViewBuilder
-    private var claudeRow: some View {
-        if model.hasClaudeAPIKey {
-            LabeledContent {
-                Text("Saved")
-            } label: {
-                Label("API Key", systemImage: "key")
-            }
-            Button("Remove Claude API Key", role: .destructive) { model.clearClaudeAPIKey() }
-        } else {
-            NavigationLink {
-                ClaudeAPIKeyView(model: model)
-            } label: {
-                Label("Add API Key", systemImage: "key")
-            }
         }
     }
 }

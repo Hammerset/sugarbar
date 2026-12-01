@@ -11,8 +11,6 @@ struct TrendsView: View {
     @State private var mealLogMode: MealEntryMode = .log
     @State private var showDoseLog = false
     @State private var showSettings = false
-    @State private var askClaude: AskClaudeModel?
-    @State private var showAskClaude = false
     @State private var sharedSnapshot: SharedSnapshot?
     @State private var copiedNote: String?
 
@@ -47,10 +45,6 @@ struct TrendsView: View {
                         .logDose { showDoseLog = true },
                         .logMeal { openMealLog(.log) },
                         .planMeal { openMealLog(.plan) },
-                        .askClaude {
-                            askClaude = askClaude ?? model.makeAskClaudeModel()
-                            showAskClaude = true
-                        },
                     ])
                     GlanceDetails(
                         windowLabel: window.label,
@@ -113,11 +107,6 @@ struct TrendsView: View {
             .sheet(item: $sharedSnapshot) { snapshot in
                 ActivitySheet(text: snapshot.text)
                     .presentationDetents([.medium, .large])
-            }
-            .sheet(isPresented: $showAskClaude) {
-                if let askClaude {
-                    AskClaudeSheet(model: model, askModel: askClaude)
-                }
             }
         }
     }

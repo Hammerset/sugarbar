@@ -1,17 +1,13 @@
 import SwiftUI
 import SugarbarCore
 
-/// The Suggested Dose, Claude's strategy and the dose the user settles on, shared by the Mac window and the iOS sheet.
+/// The Suggested Dose and the dose the user settles on, shared by the Mac window and the iOS sheet.
 public struct MealPlanSections: View {
     @Binding var draft: MealDraft
     let suggestion: DoseSuggestion
     let pendingTherapySuggestions: [TherapySuggestion]
     let doseCoverage: DoseCoverage?
     let penStep: Double
-    let canAskClaude: Bool
-    let isLoadingStrategy: Bool
-    let strategyError: String?
-    let onRequestStrategy: () -> Void
     let onLogDose: () -> Void
     let onSavePlan: () -> Void
     let onOpenTherapySettings: () -> Void
@@ -23,10 +19,6 @@ public struct MealPlanSections: View {
         pendingTherapySuggestions: [TherapySuggestion] = [],
         doseCoverage: DoseCoverage? = nil,
         penStep: Double,
-        canAskClaude: Bool,
-        isLoadingStrategy: Bool,
-        strategyError: String?,
-        onRequestStrategy: @escaping () -> Void,
         onLogDose: @escaping () -> Void,
         onSavePlan: @escaping () -> Void,
         onOpenTherapySettings: @escaping () -> Void,
@@ -37,10 +29,6 @@ public struct MealPlanSections: View {
         self.pendingTherapySuggestions = pendingTherapySuggestions
         self.doseCoverage = doseCoverage
         self.penStep = penStep
-        self.canAskClaude = canAskClaude
-        self.isLoadingStrategy = isLoadingStrategy
-        self.strategyError = strategyError
-        self.onRequestStrategy = onRequestStrategy
         self.onLogDose = onLogDose
         self.onSavePlan = onSavePlan
         self.onOpenTherapySettings = onOpenTherapySettings
@@ -67,39 +55,8 @@ public struct MealPlanSections: View {
         .onAppear { draft.adoptSuggestion(suggestion.dose?.units) }
         .onChange(of: suggestion) { _, new in draft.adoptSuggestion(new.dose?.units) }
 
-        if canAskClaude || draft.strategy != nil {
-            Section {
-                if canAskClaude {
-                    HStack {
-                        Button(draft.strategy == nil ? "Get Strategy from Claude" : "Ask Again", action: onRequestStrategy)
-                            .disabled(isLoadingStrategy || !draft.isValid)
-                        if isLoadingStrategy { ProgressView().controlSize(.small) }
-                    }
-                }
-                if let strategyError {
-                    Text(strategyError)
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
-                if let strategy = draft.strategy {
-                    MealStrategyRows(strategy: strategy, appUnits: suggestion.dose?.units)
-                }
-            } header: {
-                Text("Strategy")
-            }
-        }
-
         Section {
             unitsRow("Dose", value: Binding(get: { draft.plannedUnits }, set: { draft.setPlannedUnits($0) }))
-            if let strategy = draft.strategy, let claude = strategy.recommendedUnits, strategy.differs(from: suggestion.dose?.units) {
-                HStack {
-                    if let app = suggestion.dose?.units {
-                        Button("Use app's \(formatUnits(app)) u") { draft.setPlannedUnits(app) }
-                    }
-                    Button("Use Claude's \(formatUnits(claude)) u") { draft.setPlannedUnits(claude) }
-                }
-                .buttonStyle(.bordered)
-            }
             Toggle("Split the dose", isOn: $draft.splitsDose)
                 .disabled(draft.takenUnits > 0)
             if draft.splitsDose && draft.takenUnits == 0 {
@@ -210,70 +167,5 @@ public struct SuggestedDoseRows: View {
 
     private func number(_ value: Double) -> String {
         value == value.rounded() ? String(format: "%.0f", value) : String(format: "%.1f", value)
-    }
-}
-
-/// Claude's strategy, with its amount beside the app's when the two differ.
-public struct MealStrategyRows: View {
-    let strategy: MealStrategy
-    let appUnits: Double?
-
-    public init(strategy: MealStrategy, appUnits: Double?) {
-        self.strategy = strategy
-        self.appUnits = appUnits
-    }
-
-    public var body: some View {
-        if let plainText = strategy.plainText {
-            Text(plainText)
-        } else {
-            if let recommended = strategy.recommendedUnits, strategy.differs(from: appUnits) {
-                HStack(alignment: .top) {
-                    amount("App's calculation", appUnits.map { "\(formatUnits($0)) u" } ?? "none")
-                    amount("Claude recommends", "\(formatUnits(recommended)) u")
-                }
-                if let reason = strategy.differenceReason {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-            if let timing = strategy.timing {
-                row("syringe", timing + preBolusSuffix)
-            }
-            if let split = strategy.split {
-                row("arrow.triangle.branch", "Split: \(formatUnits(split.nowUnits)) u now, \(formatUnits(split.laterUnits)) u " + (split.laterAfterMinutes.map { "about \($0) min after starting to eat" } ?? "later") + (split.reason.map { ". \($0)" } ?? ""))
-            }
-            ForEach(strategy.watchFor, id: \.self) { item in
-                row("eye", item)
-            }
-            if let recheck = strategy.recheckAfterMinutes {
-                row("clock", "Check glucose again about \(recheck) min after starting to eat.")
-            }
-            ForEach(strategy.cautions, id: \.self) { caution in
-                row("exclamationmark.triangle", caution, tint: .orange)
-            }
-        }
-    }
-
-    private var preBolusSuffix: String {
-        guard let minutes = strategy.preBolusMinutes else { return "" }
-        if minutes > 0 { return " (\(minutes) min before eating)" }
-        if minutes < 0 { return " (\(-minutes) min after starting to eat)" }
-        return " (at the first bite)"
-    }
-
-    private func amount(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title3.weight(.semibold))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func row(_ symbol: String, _ text: String, tint: Color = .secondary) -> some View {
-        Label {
-            Text(text)
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(tint)
-        }
     }
 }

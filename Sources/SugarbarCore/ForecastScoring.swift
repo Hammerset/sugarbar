@@ -264,7 +264,7 @@ public let minimumScoredForecasts = 24
 
 public func formatOneDecimal(_ value: Double) -> String { String(format: "%.1f", value) }
 
-/// The scorecard in one line for Claude: every horizon, the situations, and both warnings.
+/// The scorecard in one line: every horizon, the situations, and both warnings.
 func forecastAccuracyText(_ card: ForecastScorecard) -> String? {
     let horizons = forecastScoreHorizons.compactMap { minute -> String? in
         let error = card.error(atMinute: minute)

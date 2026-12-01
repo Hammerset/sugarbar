@@ -14,8 +14,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let launchAtLogin = SMAppServiceLaunchAtLogin()
     private let settingsWindow = ManagedWindow(title: "Sugarbar Settings")
     private let disclaimerWindow = ManagedWindow(title: "Welcome to Sugarbar")
-    private let askClaudeWindow = ManagedWindow(title: "Ask Claude")
-    private var askClaude: AskClaudeModel?
     private let mealWindow = ManagedWindow(title: "Meals")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -25,9 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         ForegroundNotificationPresenter.shared.install()
+        removeStoredClaudeAPIKey()
         statusItemController = StatusItemController(
             model: model,
-            onAskClaude: { [weak self] in self?.openAskClaude() },
             onLogMeal: { [weak self] in self?.openMealLog(mode: .log) },
             onPlanMeal: { [weak self] in self?.openMealLog(mode: .plan) },
             onOpenSettings: { [weak self] in self?.openSettings() }
@@ -40,14 +38,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func openSettings() {
         settingsWindow.show {
             SettingsView(model: model, launchAtLogin: launchAtLogin)
-        }
-    }
-
-    private func openAskClaude() {
-        let askClaude = askClaude ?? model.makeAskClaudeModel()
-        self.askClaude = askClaude
-        askClaudeWindow.show {
-            AskClaudeWindowContent(model: askClaude) { [weak self] in self?.openSettings() }
         }
     }
 

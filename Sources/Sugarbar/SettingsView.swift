@@ -69,8 +69,6 @@ struct SettingsView: View {
                     glookoSection
                     SyncSection(model: model)
                     generalSection
-                case .claude:
-                    ClaudeAPIKeySection(model: model)
                 }
             }
             .formStyle(.grouped)
@@ -264,14 +262,13 @@ struct SettingsView: View {
 }
 
 private enum SettingsTab: CaseIterable {
-    case glucose, insulin, accounts, claude
+    case glucose, insulin, accounts
 
     var title: String {
         switch self {
         case .glucose: "Glucose & Alerts"
         case .insulin: "Insulin & Meals"
         case .accounts: "Accounts & Sync"
-        case .claude: "Claude"
         }
     }
 }
