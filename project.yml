@@ -62,7 +62,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: packaging/SugarbarIOS.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        # Device signing uses the owner's paid team; free provisioning expires in 7 days (#21/#24).
+        # Device signing uses the owner's paid team; free provisioning expires in 7 days.
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: LFS5XF8RYC
         CODE_SIGN_IDENTITY[sdk=iphoneos*]: "Apple Development"

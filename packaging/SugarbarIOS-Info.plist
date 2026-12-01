@@ -7,7 +7,7 @@
     <key>CFBundleDisplayName</key>
     <string>Sugarbar</string>
     <key>CFBundleIdentifier</key>
-    <string>com.sugarbar.Sugarbar</string>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleExecutable</key>
     <string>Sugarbar</string>
     <key>CFBundlePackageType</key>
@@ -15,9 +15,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>$(MARKETING_VERSION)</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIBackgroundModes</key>
@@ -45,8 +45,6 @@
             </array>
         </dict>
     </array>
-    <key>NSHealthShareUsageDescription</key>
-    <string>Sugarbar does not read Health data; meal nutrition is only written.</string>
     <key>NSHealthUpdateUsageDescription</key>
     <string>Sugarbar saves the carbohydrates, fat, protein and energy of the meals you log to Apple Health.</string>
     <key>NSAppTransportSecurity</key>
