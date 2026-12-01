@@ -41,6 +41,7 @@ struct SyncReply: Decodable {
     let cursor: Int64
     let hasMore: Bool
     let changes: [Change]
+    let reset: Bool?
 }
 
 struct ReadingsReply: Decodable {

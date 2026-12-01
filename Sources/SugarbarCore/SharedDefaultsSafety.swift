@@ -50,6 +50,26 @@ public final class StoreWriteGate: @unchecked Sendable {
     }
 }
 
+/// Settings and Meals over one defaults domain, with writes held back when it looks wiped.
+public struct GatedStorage: Sendable {
+    public let settings: SettingsStore
+    public let meals: MealStore
+    public let gate: StoreWriteGate
+
+    public init(defaults: UserDefaults = .sugarbarShared, historyHasData: Bool) {
+        let gate = StoreWriteGate(open: !sharedDefaultsLookWiped(defaults, historyHasData: historyHasData))
+        self.settings = GatedSettingsStore(UserDefaultsSettingsStore(defaults: defaults), gate: gate)
+        self.meals = GatedMealStore(UserDefaultsMealStore(defaults: defaults), gate: gate)
+        self.gate = gate
+    }
+
+    public static let emptyStorageTitle = "Settings and Meals are missing"
+    public static let emptyStorageMessage = """
+        Sugarbar found no Settings or Meals, but your History has data, so they were probably wiped \
+        or can't be read. Nothing has been saved over them.
+        """
+}
+
 public final class GatedSettingsStore: SettingsStore, @unchecked Sendable {
     private let base: SettingsStore
     private let gate: StoreWriteGate
@@ -60,6 +80,15 @@ public final class GatedSettingsStore: SettingsStore, @unchecked Sendable {
     }
 
     public func load() -> Settings { base.load() }
+
+    public func hasStored(_ section: SettingsSection) -> Bool { base.hasStored(section) }
+
+    public func syncMarker() -> String? { base.syncMarker() }
+
+    public func setSyncMarker(_ marker: String) {
+        guard gate.isOpen else { return }
+        base.setSyncMarker(marker)
+    }
 
     public func save(_ settings: Settings) {
         guard gate.isOpen else { return }
@@ -81,5 +110,12 @@ public final class GatedMealStore: MealStore, @unchecked Sendable {
     public func save(_ meals: [Meal]) {
         guard gate.isOpen else { return }
         base.save(meals)
+    }
+
+    public func deletedIds() -> Set<UUID> { base.deletedIds() }
+
+    public func setDeletedIds(_ ids: Set<UUID>) {
+        guard gate.isOpen else { return }
+        base.setDeletedIds(ids)
     }
 }

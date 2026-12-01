@@ -51,6 +51,31 @@ struct SyncLocalRecords {
         settingsRecord(kind, of: .default)?.fingerprint
     }
 
+    /// Ids of this kind the user deleted on this device. Anything else that is missing was lost, not deleted.
+    func deletedIds(of kind: SyncKind) -> Set<String> {
+        switch kind {
+        case .meal: Set(meals.deletedIds().map(\.uuidString))
+        case .manualDose: Set(history.doseDeletions().filter(\.isManual).map(\.id))
+        default: []
+        }
+    }
+
+    func forgetDeletedMeals(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        meals.setDeletedIds(meals.deletedIds().filter { !ids.contains($0.uuidString) })
+    }
+
+    func hasStoredSettings(of kind: SyncKind) -> Bool {
+        switch kind {
+        case .thresholds: settings.hasStored(.thresholds)
+        case .therapy: settings.hasStored(.therapy)
+        case .dosing: settings.hasStored(.dosing)
+        case .alerts: settings.hasStored(.alerts)
+        case .therapyLearning: settings.hasStored(.therapyLearning)
+        case .meal, .manualDose: true
+        }
+    }
+
     private func record<T: Encodable>(_ value: T, timestamp: Date?) -> LocalRecord? {
         guard let payload = try? JSONValue(encoding: value) else { return nil }
         return LocalRecord(payload: payload, fingerprint: syncFingerprint(payload), timestamp: timestamp)

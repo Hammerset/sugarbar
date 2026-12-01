@@ -26,7 +26,9 @@ final class GlucoseViewModel {
     private(set) var calibration: CalibrationReport?
     private(set) var versionScores: [UUID: ForecastScorecard] = [:]
     private(set) var isCalibrating = false
+    private(set) var needsEmptyStorageChoice: Bool
 
+    private let storageGate: StoreWriteGate
     private let settingsStore: SettingsStore
     private let credentialStore: CredentialStore
     private let glookoCredentialStore: CredentialStore
@@ -51,12 +53,13 @@ final class GlucoseViewModel {
     init(
         credentialStore: CredentialStore = KeychainStore(),
         glookoCredentialStore: CredentialStore = KeychainStore(servicePrefix: glookoKeychainServicePrefix),
-        settingsStore: SettingsStore = UserDefaultsSettingsStore(),
+        settingsStore: SettingsStore = IOSStorage.gated.settings,
         graphSnapshotStore: GraphSnapshotStore = UserDefaultsGraphSnapshotStore(),
         client: LibreLinkUpClient = LibreLinkUpClient(transport: URLSessionTransport()),
         glookoClient: GlookoClient = GlookoClient(transport: URLSessionTransport()),
-        mealStore: MealStore = UserDefaultsMealStore(),
-        historyStore: HistoryStore = FileHistoryStore(),
+        mealStore: MealStore = IOSStorage.gated.meals,
+        historyStore: HistoryStore = IOSStorage.history,
+        storageGate: StoreWriteGate = IOSStorage.gated.gate,
         forecastLog: ForecastLogStore = FileForecastLogStore(),
         mealWriter: HealthKitMealWriter = HealthKitMealWriter(),
         reloadWidgets: @escaping () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
@@ -82,17 +85,28 @@ final class GlucoseViewModel {
         self.meals = mealStore.load()
         self.syncSettings = syncSettings
         self.mealMirrorQueue = mealMirrorQueue
+        self.storageGate = storageGate
+        self.needsEmptyStorageChoice = !storageGate.isOpen
+        // Nothing can be stored while the gate is closed, so Sync waits for the user's choice.
+        let syncConfiguration = { storageGate.isOpen ? syncSettings.configuration() : nil }
         let syncEngine = SyncEngine(
-            configuration: { syncSettings.configuration() },
+            configuration: syncConfiguration,
             stateStore: syncStateStore,
             meals: mealStore,
             history: historyStore,
             settings: settingsStore,
             transport: URLSessionTransport()
         )
-        self.sync = SyncCoordinator(engine: syncEngine, isConfigured: { syncSettings.configuration() != nil })
+        self.sync = SyncCoordinator(engine: syncEngine, isConfigured: { syncConfiguration() != nil })
         syncEngine.mealsWillChange = { mealMirrorQueue.add($0) }
         syncEngine.onRemoteChanges = { [weak self] in self?.applySyncedChanges($0) }
+    }
+
+    /// Starts from default Settings and no Meals; with Sync on, the Sync Server's copies come back.
+    func startWithEmptyStorage() {
+        storageGate.unlock()
+        needsEmptyStorageChoice = false
+        sync.configurationChanged()
     }
 
     private func applySyncedChanges(_ changes: SyncAppliedChanges) {
@@ -102,27 +116,29 @@ final class GlucoseViewModel {
         refreshForecast()
         if !changes.meals.isEmpty || changes.settings { recomputeTherapyEstimate() } else { refreshTherapyEstimateIfDue() }
         reloadWidgets()
-        if !changes.meals.isEmpty { Task { await mirrorSyncedMeals() } }
+        if !changes.meals.isEmpty { Task { await mirrorMeals() } }
     }
 
-    /// Delete-then-write by Meal id, so a Meal that arrives twice, or after an app kill, is in Health once.
-    private func mirrorSyncedMeals() async {
-        guard !isMirroringMeals else { return }
+    /// Delete-then-write by Meal id, one Meal at a time, so a Meal that is saved twice, arrives twice or
+    /// was interrupted by an app kill is in Health once. A Meal stays queued until Health matches the store.
+    private func mirrorMeals() async {
+        guard !isMirroringMeals, !mealMirrorQueue.pending.isEmpty else { return }
         isMirroringMeals = true
         defer { isMirroringMeals = false }
         // Undetermined or denied keeps the queue, so the Meals reach Health once access is granted.
         guard await authorizeHealth() == .allowed else { return }
-        for id in mealMirrorQueue.pending {
+        while let id = mealMirrorQueue.pending.first {
             let meal = mealStore.load().first { $0.id == id }
             do {
                 try await mealWriter.delete(mealId: id)
                 if let meal, meal.isEaten { try await mealWriter.write(meal) }
-                mealMirrorQueue.remove(id)
             } catch {
                 logDiagnostic("healthkit", error)
-                healthKitError = "Synced, but not to Apple Health: \(error.sugarbarMessage)"
+                healthKitError = "Saved here, but not yet in Apple Health: \(error.sugarbarMessage)"
                 return
             }
+            // Edited while Health was being written: it goes round again with the new version.
+            if mealStore.load().first(where: { $0.id == id }) == meal { mealMirrorQueue.remove(id) }
         }
         healthKitError = nil
     }
@@ -327,7 +343,7 @@ final class GlucoseViewModel {
         Task { await engine.start() }
         sync.appBecameActive()
         healthAccess = mealWriter.access
-        if !mealMirrorQueue.pending.isEmpty { Task { await mirrorSyncedMeals() } }
+        if !mealMirrorQueue.pending.isEmpty { Task { await mirrorMeals() } }
     }
 
     func stop() {
@@ -394,18 +410,11 @@ final class GlucoseViewModel {
     /// Only eaten Meals reach Apple Health; a plan turned into the eaten Meal is written then.
     func saveMeal(_ meal: Meal) async {
         let wasEaten = meals.contains { $0.id == meal.id && $0.isEaten }
+        if meal.isEaten || wasEaten { mealMirrorQueue.add([meal.id]) }
         meals = mealStore.upsert(meal)
         refreshForecast()
         sync.localChangeHappened()
-        guard meal.isEaten || wasEaten, await authorizeHealth() == .allowed else { return }
-        do {
-            if wasEaten { try await mealWriter.delete(mealId: meal.id) }
-            if meal.isEaten { try await mealWriter.write(meal) }
-            healthKitError = nil
-        } catch {
-            logDiagnostic("healthkit", error)
-            healthKitError = "Saved here, but not to Apple Health: \(error.sugarbarMessage)"
-        }
+        await mirrorMeals()
     }
 
     @discardableResult
@@ -416,17 +425,11 @@ final class GlucoseViewModel {
     }
 
     func deleteMeal(_ meal: Meal) async {
+        if meal.isEaten { mealMirrorQueue.add([meal.id]) }
         meals = mealStore.delete(id: meal.id)
         refreshForecast()
         sync.localChangeHappened()
-        guard meal.isEaten, await authorizeHealth() == .allowed else { return }
-        do {
-            try await mealWriter.delete(mealId: meal.id)
-            healthKitError = nil
-        } catch {
-            logDiagnostic("healthkit", error)
-            healthKitError = "Deleted here, but not from Apple Health: \(error.sugarbarMessage)"
-        }
+        await mirrorMeals()
     }
 
     /// Background refreshes skip Glooko: nothing in the widget shows doses, and the task budget is tight.

@@ -30,6 +30,7 @@ struct SyncResponse: ResponseEncodable {
     let cursor: Int64
     let hasMore: Bool
     let changes: [SyncChange]
+    var reset: Bool?
 }
 
 enum Sync {
@@ -63,12 +64,26 @@ enum Sync {
         }
 
         return try await db.withTransaction(logger: context.logger) { connection in
+            // Seqs only grow, so a cursor past the newest one comes from another database (a rebuild or
+            // re-seed) and would hide every row at or below it. Checked before this request's own rows
+            // raise the newest seq; the cursor is echoed so an app that predates `reset` stays where it is.
+            var cursorIsAhead = false
+            if body.cursor > 0 {
+                let newest = try await connection.query(
+                    "SELECT coalesce(max(seq), 0) FROM records WHERE account_id = \(accountId)",
+                    logger: context.logger
+                )
+                for try await seq in newest.decode(Int64.self) { cursorIsAhead = body.cursor > seq }
+            }
             try await Records.store(
                 batch,
                 accountId: accountId,
                 on: connection,
                 logger: context.logger
             )
+            if cursorIsAhead {
+                return SyncResponse(cursor: body.cursor, hasMore: false, changes: [], reset: true)
+            }
             let rows = try await connection.query(
                 """
                 SELECT seq, kind, id, updated_at, deleted, payload::text

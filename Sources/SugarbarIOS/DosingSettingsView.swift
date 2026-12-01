@@ -8,7 +8,7 @@ struct DosingSettingsView: View {
 
     @State private var dosing: DosingSettings
 
-    init(store: SettingsStore = UserDefaultsSettingsStore()) {
+    init(store: SettingsStore = IOSStorage.gated.settings) {
         self.store = store
         _dosing = State(initialValue: store.load().dosing)
     }

@@ -30,6 +30,18 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
     }
 
     var recordCount: Int { lock.withLock { records.count } }
+
+    /// The same records in a rebuilt database: their seqs start again from 1.
+    func rebuild() {
+        lock.withLock {
+            seq = 0
+            for key in records.keys.sorted(by: { records[$0]!.seq < records[$1]!.seq }) {
+                seq += 1
+                records[key]!.seq = seq
+                records[key]!.change.seq = seq
+            }
+        }
+    }
     var storedReadings: [WireReading] { lock.withLock { readings } }
     var storedDoses: [WireDose] { lock.withLock { Array(doses.values) } }
 
@@ -74,6 +86,7 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
         switch (method, path) {
         case ("POST", "/v1/sync"):
             let request = try JSONDecoder().decode(SyncRequest.self, from: body)
+            let cursorIsAhead = request.cursor > seq
             for change in request.changes {
                 let key = "\(change.kind)/\(change.id)"
                 if let stored = records[key], change.updatedAt <= stored.change.updatedAt { continue }
@@ -82,6 +95,9 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
                 kept.payload = change.deleted ? .object([:]) : change.payload
                 kept.seq = seq
                 records[key] = Stored(change: kept, seq: seq)
+            }
+            if cursorIsAhead {
+                return HTTPResponse(status: 200, body: try encoder.encode(SyncResponse(cursor: request.cursor, hasMore: false, changes: [], reset: true)))
             }
             let newer = records.values.filter { $0.seq > request.cursor }.sorted { $0.seq < $1.seq }
             let page = Array(newer.prefix(500))
@@ -130,9 +146,9 @@ final class TestClock: @unchecked Sendable {
 /// One simulated device: its own stores and sync state, sharing a server and a clock with others.
 @MainActor
 final class SimulatedDevice {
-    let meals = InMemoryMealStore()
-    let history = InMemoryHistoryStore()
-    let settings = InMemorySettingsStore()
+    var meals: MealStore = InMemoryMealStore()
+    var history: HistoryStore = InMemoryHistoryStore()
+    var settings: SettingsStore = InMemorySettingsStore()
     let stateStore = InMemorySyncStateStore()
     let server: FakeSyncServer
     let clock: TestClock
@@ -146,7 +162,7 @@ final class SimulatedDevice {
         relaunch(readingBatchSize: readingBatchSize)
     }
 
-    /// A fresh engine over the same stores, as after the app was killed.
+    /// A fresh engine over the current stores, as after the app was killed.
     func relaunch(readingBatchSize: Int = 5000) {
         engine = SyncEngine(
             configuration: { [unowned self] in

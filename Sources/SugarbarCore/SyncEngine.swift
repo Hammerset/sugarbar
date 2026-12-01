@@ -106,8 +106,7 @@ public final class SyncEngine {
     public func recordLocalChanges() {
         guard let configuration = configuration() else { return }
         prepareState(for: configuration)
-        scan()
-        save()
+        scanAndSave()
     }
 
     public func sync() async throws {
@@ -115,8 +114,7 @@ public final class SyncEngine {
         prepareState(for: configuration)
         let client = SyncClient(configuration: configuration, transport: transport)
         do {
-            scan()
-            save()
+            scanAndSave()
             try await exchangeRecords(client)
             if state?.hasPulledEverything == false {
                 claimUnsyncedSettings()
@@ -154,10 +152,22 @@ public final class SyncEngine {
 
     // MARK: Records
 
-    private func scan() {
-        guard var state else { return }
+    private func scanAndSave() {
+        let passedOn = scan()
+        save()
+        local.forgetDeletedMeals(passedOn)
+    }
+
+    /// A record is deleted elsewhere only when the user deleted it here. One that is merely missing
+    /// (a wiped, torn or unreadable store) is fetched again from the server, as is a settings section
+    /// that reads as defaults because nothing is stored for it. Returns the Meal deletions now queued.
+    private func scan() -> Set<String> {
+        guard var state else { return [] }
         let stamp = SyncStamp(date: now())
         var stale: [SyncKind: [RemoteRecord]] = [:]
+        var passedOn: Set<String> = []
+        var lostSomething = false
+        let settingsWiped = state.settingsMarker != nil && local.settings.syncMarker() != state.settingsMarker
         for kind in SyncKind.allCases {
             let records = local.records(of: kind)
             var entries = state.index[kind] ?? [:]
@@ -168,7 +178,16 @@ public final class SyncEngine {
                         stale[kind, default: []].append(RemoteRecord(id: id, payload: nil))
                         continue
                     }
-                    guard entry.fingerprint != record.fingerprint else { continue }
+                    guard entry.fingerprint != record.fingerprint else {
+                        entries[id]?.lost = nil
+                        continue
+                    }
+                    if kind.isSettings, entry.updatedAt != nil, record.fingerprint == local.defaultFingerprint(of: kind),
+                       entry.isLost || settingsWiped || !local.hasStoredSettings(of: kind) {
+                        lostSomething = lostSomething || !entry.isLost
+                        entries[id]?.lost = true
+                        continue
+                    }
                     let updatedAt = max(stamp, (entry.updatedAt ?? 0) + 1)
                     entries[id] = SyncIndexEntry(updatedAt: updatedAt, deleted: false, fingerprint: record.fingerprint)
                     state.enqueue(SyncChange(kind: kind.rawValue, id: id, updatedAt: updatedAt, deleted: false, payload: record.payload))
@@ -183,14 +202,27 @@ public final class SyncEngine {
                 }
             }
             if !kind.isSettings {
+                let deletedHere = local.deletedIds(of: kind)
                 for (id, entry) in entries where !entry.deleted && records[id] == nil {
+                    guard deletedHere.contains(id) else {
+                        lostSomething = lostSomething || !entry.isLost
+                        entries[id]?.lost = true
+                        continue
+                    }
                     let updatedAt = max(stamp, (entry.updatedAt ?? 0) + 1)
                     entries[id] = SyncIndexEntry(updatedAt: updatedAt, deleted: true, fingerprint: nil)
                     state.enqueue(SyncChange(kind: kind.rawValue, id: id, updatedAt: updatedAt, deleted: true, payload: nil))
                 }
+                if kind == .meal { passedOn = deletedHere }
             }
             state.index[kind] = entries
             state.scannedKinds.insert(kind)
+        }
+        if lostSomething { state.cursor = 0 }
+        if state.settingsMarker == nil || settingsWiped {
+            let marker = UUID().uuidString
+            local.settings.setSyncMarker(marker)
+            if local.settings.syncMarker() == marker { state.settingsMarker = marker }
         }
         self.state = state
         var changes = SyncAppliedChanges()
@@ -198,6 +230,7 @@ public final class SyncEngine {
             changes.merge(applyLocally(records, of: kind).changes)
         }
         if !changes.isEmpty { onRemoteChanges(changes) }
+        return passedOn
     }
 
     /// Settings this device had before its first sync are uploaded only when the server had none and
@@ -227,10 +260,12 @@ public final class SyncEngine {
                 batch.contains { $0.kind == queued.kind && $0.id == queued.id && $0.updatedAt == queued.updatedAt }
             }
             applyRemote(response.changes)
-            let cursor = max(response.cursor, self.state?.cursor ?? 0)
-            self.state?.cursor = cursor
+            let current = self.state?.cursor ?? 0
+            // A scan that found lost records while the request was out has already moved the cursor back.
+            let startsOver = (response.reset == true && state.cursor > 0) || current < state.cursor
+            self.state?.cursor = startsOver ? 0 : max(response.cursor, current)
             save()
-            guard response.hasMore || !(self.state?.outbox.isEmpty ?? true) else { return }
+            guard startsOver || response.hasMore || !(self.state?.outbox.isEmpty ?? true) else { return }
         }
     }
 
@@ -260,7 +295,7 @@ public final class SyncEngine {
                 continue
             }
             guard let kind = SyncKind(rawValue: change.kind) else { continue }
-            if let known = state.index[kind]?[change.id]?.updatedAt, change.updatedAt <= known { continue }
+            if let entry = state.index[kind]?[change.id], !entry.isLost, let known = entry.updatedAt, change.updatedAt <= known { continue }
             if let seen = newest[kind]?[change.id], seen.updatedAt >= change.updatedAt { continue }
             newest[kind, default: [:]][change.id] = change
         }
@@ -270,7 +305,9 @@ public final class SyncEngine {
             applied.merge(result.changes)
             for (id, fingerprint) in result.fingerprints {
                 guard let change = byId[id] else { continue }
-                self.state?.index[kind, default: [:]][id] = SyncIndexEntry(updatedAt: change.updatedAt, deleted: change.deleted, fingerprint: fingerprint)
+                // A record that did not stay stored is marked lost here, so the next scan does not start over for it.
+                let lost: Bool? = !change.deleted && fingerprint == nil ? true : nil
+                self.state?.index[kind, default: [:]][id] = SyncIndexEntry(updatedAt: change.updatedAt, deleted: change.deleted, fingerprint: fingerprint, lost: lost)
                 self.state?.outbox.removeAll { $0.kind == kind.rawValue && $0.id == id }
             }
         }
@@ -446,19 +483,21 @@ public final class SyncEngine {
     }
 
     /// What came from the server is on the server: a month that was fully uploaded stays so,
-    /// and is neither sent back nor announced again.
+    /// and is neither sent back nor announced again. What counts as uploaded is worked out from the
+    /// month as it was plus the download, never read back from the store, because a Glooko sync
+    /// writes to History at the same time and its Readings and Doses are not on the server yet.
     private func storeDownloaded(_ readings: [Reading]) -> Bool {
         var changed = false
         for (month, group) in Dictionary(grouping: readings, by: { MonthKey($0.timestamp) }) {
             let key = month.description
-            let before = history.readings(in: month.interval)
+            var known = history.readings(in: month.interval)
+            let uploaded = state?.readingsUploaded[key] ?? MonthUpload()
+            let wasUploaded = uploaded.count == known.count && (known.last.map { WireReading($0).t } ?? Int.min) == uploaded.last
             guard history.append(readings: group) > 0 else { continue }
             changed = true
-            let uploaded = state?.readingsUploaded[key] ?? MonthUpload()
-            if uploaded.count == before.count, (before.last.map { WireReading($0).t } ?? Int.min) == uploaded.last {
-                let after = history.readings(in: month.interval)
-                state?.readingsUploaded[key] = MonthUpload(count: after.count, last: after.last.map { WireReading($0).t } ?? Int.min)
-            }
+            guard wasUploaded else { continue }
+            for reading in group { insertReading(reading, into: &known) }
+            state?.readingsUploaded[key] = MonthUpload(count: known.count, last: known.last.map { WireReading($0).t } ?? Int.min)
         }
         return changed
     }
@@ -487,9 +526,18 @@ public final class SyncEngine {
             }
         }
         guard changed else { return false }
-        let after = Self.glookoDoseMonths(history).mapValues(doseMonthFingerprint)
-        for key in Set(before.keys).union(after.keys) where state?.dosesUploaded[key] == before[key] {
-            state?.dosesUploaded[key] = after[key]
+        var known = beforeMonths.mapValues { month in Dictionary(month.map { ($0.id, $0) }) { $1 } }
+        for dose in doses {
+            guard let stored = try? WireDose(dose) else { continue }
+            known[monthOf(stored), default: [:]][stored.id] = stored
+        }
+        for key in Array(known.keys) {
+            for (id, dose) in known[key]! where deletedIds.contains(id) && !dose.isDeleted {
+                known[key]![id] = WireDose(id: id, t: dose.t, payload: .object([:]), deleted: true)
+            }
+        }
+        for (key, month) in known where state?.dosesUploaded[key] == before[key] {
+            state?.dosesUploaded[key] = doseMonthFingerprint(month.values.sorted { $0.id < $1.id })
         }
         return true
     }

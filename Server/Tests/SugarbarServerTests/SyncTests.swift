@@ -107,6 +107,19 @@ import Testing
         }
     }
 
+    @Test func aCursorAheadOfTheDatabaseIsToldToStartOverAndItsChangesAreKept() async throws {
+        let token = try await createAccount()
+        try await withServer { client in
+            let first = try await client.sync(token: token, changes: [Change(id: "m1", updatedAt: iso(0))])
+            #expect(first.reset == nil)
+
+            let ahead = try await client.sync(token: token, cursor: first.cursor + 1000, changes: [Change(id: "m2", updatedAt: iso(0))])
+            #expect(ahead.reset == true)
+            #expect(ahead.cursor == first.cursor + 1000 && ahead.changes.isEmpty && !ahead.hasMore)
+            #expect(try await client.syncAll(token: token).map(\.id) == ["m1", "m2"])
+        }
+    }
+
     @Test func accountsAreIsolated() async throws {
         let alice = try await createAccount()
         let bob = try await createAccount()

@@ -23,6 +23,10 @@ struct SyncIndexEntry: Codable, Equatable, Sendable {
     var deleted: Bool
     /// Canonical fingerprint of the local copy, to notice local edits.
     var fingerprint: String?
+    /// The local copy went missing without being deleted here: the server's copy is taken back as it is.
+    var lost: Bool?
+
+    var isLost: Bool { lost == true }
 }
 
 /// The first `count` Readings of a month, up to `last`, are on the server.
@@ -58,6 +62,8 @@ public struct SyncState: Codable, Equatable, Sendable {
     var dosesDownloadedThrough: Int?
     var lastDeepDownload: Date?
     var glooko: GlookoBridgeInfo?
+    /// Matches the token left beside the local settings for as long as that store has not been wiped.
+    var settingsMarker: String?
     public internal(set) var lastSync: Date?
     public internal(set) var lastError: String?
 

@@ -155,11 +155,14 @@ public struct SyncResponse: Codable, Equatable, Sendable {
     public var cursor: Int64
     public var hasMore: Bool
     public var changes: [SyncChange]
+    /// The cursor is beyond anything the server has, so everything must be fetched again from zero.
+    public var reset: Bool?
 
-    public init(cursor: Int64, hasMore: Bool, changes: [SyncChange]) {
+    public init(cursor: Int64, hasMore: Bool, changes: [SyncChange], reset: Bool? = nil) {
         self.cursor = cursor
         self.hasMore = hasMore
         self.changes = changes
+        self.reset = reset
     }
 }
 
