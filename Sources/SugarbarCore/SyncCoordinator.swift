@@ -1,3 +1,4 @@
+#if canImport(CryptoKit)
 import Foundation
 import Observation
 
@@ -179,3 +180,4 @@ public func syncStatusLine(_ status: SyncStatus, isSyncing: Bool, now: Date) -> 
     }
     return parts.joined(separator: " · ")
 }
+#endif

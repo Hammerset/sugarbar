@@ -19,11 +19,14 @@ services:
       retries: 10
 
   server:
-    build: .
+    build:
+      context: ..
+      dockerfile: Server/Dockerfile
     restart: unless-stopped
     environment:
       DATABASE_URL: postgres://sugarbar:${POSTGRES_PASSWORD:-sugarbar}@db:5432/sugarbar?sslmode=disable
       PORT: "8080"
+      TZ: ${TZ:-Europe/Oslo}
     volumes:
       - secrets:/var/lib/sugarbar
     ports:

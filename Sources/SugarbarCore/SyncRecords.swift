@@ -1,3 +1,4 @@
+#if canImport(CryptoKit)
 import CryptoKit
 import Foundation
 
@@ -128,3 +129,4 @@ struct SyncLocalRecords {
         return [record.id: settingsRecord(kind, of: settings.load())?.fingerprint]
     }
 }
+#endif

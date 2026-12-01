@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public let glookoSignInURL = URL(string: "https://my.glooko.com/users/sign_in?locale=en-GB")!
 

@@ -1,3 +1,4 @@
+#if canImport(CryptoKit)
 import Foundation
 
 public struct SyncStatus: Equatable, Sendable {
@@ -509,3 +510,4 @@ extension SyncAppliedChanges {
         glooko = glooko || other.glooko
     }
 }
+#endif
