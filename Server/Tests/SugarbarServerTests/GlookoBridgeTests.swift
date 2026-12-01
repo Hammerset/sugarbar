@@ -14,6 +14,7 @@ final class TestClock: Sendable {
 
 struct BridgeAccount {
     let id: Int64
+    let name: String
     let token: String
     /// Starts a new bridge, as after a server restart: nothing it kept in memory survives.
     let restart: @Sendable () -> Void
@@ -49,7 +50,7 @@ func withBridge(
             let makeBridge: @Sendable () -> GlookoBridge = { GlookoBridge(db: db, configuration: configuration, http: http, logger: testLogger, now: { clock.now }) }
             let bridge = Mutex(makeBridge())
             let id = accountId
-            let account = BridgeAccount(id: accountId, token: token, restart: { bridge.withLock { $0 = makeBridge() } })
+            let account = BridgeAccount(id: accountId, name: name, token: token, restart: { bridge.withLock { $0 = makeBridge() } })
             do {
                 let run: @Sendable () async throws -> Void = {
                     try await bridge.withLock { $0 }.tick(onlyAccount: id)
@@ -308,7 +309,43 @@ extension TestClientProtocol {
             #expect(await fake.puts == 1)
             let status = try await client.status("meal", id.uuidString, token: account.token)
             #expect(status?["state"] == .string("failed"))
-            #expect(status?["message"] == .string("Glooko rejected it: invalid carbs"))
+            #expect(status?["message"] == .string("Glooko rejected it: HTTP 422, invalid carbs"))
+        }
+    }
+
+    @Test func aRejectedDoseLeavesNothingToDeleteAndAnOlderDoseCanBeResent() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            let rejected = UUID(), older = UUID()
+            let olderAt = clock.now.addingTimeInterval(-3 * 86400)
+            await fake.configure { $0.writeOverride = (422, #"{"error":"found unpermitted parameters: :type"}"#) }
+            _ = try await client.sync(token: account.token, changes: [
+                manualDose(rejected, kind: "basal", units: 4, at: clock.now, updated: clock.now),
+                manualDose(older, kind: "basal", units: 4, at: olderAt, updated: clock.now),
+            ])
+            try await run()
+            #expect(await fake.puts == 1)
+            let status = try await client.status("manualDose", "manual-\(rejected.uuidString)", token: account.token)
+            #expect(status?["message"] == .string("Glooko rejected it: HTTP 422, found unpermitted parameters: :type"))
+
+            await fake.configure { $0.writeOverride = nil }
+            clock.advance(60)
+            _ = try await client.sync(token: account.token, changes: [
+                Change(kind: "manualDose", id: "manual-\(rejected.uuidString)", updatedAt: Timestamps.format(clock.now), deleted: true, payload: nil),
+            ])
+            try await run()
+            #expect(await fake.puts == 1)
+            #expect(try await client.status("manualDose", "manual-\(rejected.uuidString)", token: account.token)?["state"] == .string("deleted"))
+
+            _ = try await AdminCommand.resendGlooko(account: account.name, ids: ["manual-\(older.uuidString)"])
+                .run(ServerConfiguration(databaseURL: testDatabaseURL), logger: testLogger)
+            try await run()
+            let live = await fake.liveInsulins
+            #expect(live.count == 1)
+            #expect(live.first?["timestamp"] == .string(oslo.format(olderAt)))
+            #expect(live.first?["insulinType"] == .string("basal"))
+            #expect(try await client.status("manualDose", "manual-\(older.uuidString)", token: account.token)?["state"] == .string("sent"))
         }
     }
 

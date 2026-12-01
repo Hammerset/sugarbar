@@ -65,12 +65,24 @@ actor FakeGlooko {
         return sessions.contains(String(session))
     }
 
+    /// What the real `PUT /api/v2/insulins` accepts; the read feed's `type`, `editable` and `incomplete` are refused.
+    static let insulinFields: Set<String> = [
+        "guid", "timestamp", "name", "value", "units", "insulinType", "deviceDelivered", "manuallyEnteredText",
+        "meterGuid", "cgmDeviceGuid", "pumpGuid", "insulinPenGuid", "medicationGuid", "softDeleted", "updatedAt", "syncTimestamp",
+    ]
+
     fileprivate func write(collection: String, items: [JSONValue]) -> (status: Int, body: String) {
         puts += 1
         if let writeOverride { return writeOverride }
         var accepted: [[String: JSONValue]] = []
         for item in items {
             guard case .object(var fields) = item, fields["guid"]?.stringValue != nil else { return (422, #"{"errors":{"guid":["missing"]}}"#) }
+            if collection == "insulins" {
+                let unpermitted = fields.keys.filter { !Self.insulinFields.contains($0) }.sorted()
+                guard unpermitted.isEmpty else {
+                    return (422, #"{"error":"found unpermitted parameters: \#(unpermitted.map { ":" + $0 }.joined(separator: ", "))"}"#)
+                }
+            }
             guard fields["syncTimestamp"] != nil else {
                 return (422, #"{"\#(collection)":[{"errors":{"syncTimestamp":["can't be blank"]}}]}"#)
             }

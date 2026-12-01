@@ -103,6 +103,7 @@ enum GlookoItems {
         ], eventAt: eatenAt)
     }
 
+    /// Glooko's read feed has more fields (`type`, `editable`, `incomplete`), but a write that sends them gets a 422.
     private static func insulin(dose payload: JSONValue, guid: String, wallClock: GlookoWallClock) -> GlookoItem? {
         guard let dose = try? payload.decode(DosePayload.self), dose.origin == "manual",
               dose.kind == "bolus" || dose.kind == "basal", dose.units > 0
@@ -115,12 +116,9 @@ enum GlookoItems {
             "name": .string(name.isEmpty ? "Insulin" : name),
             "value": .double(dose.units),
             "units": .string("units"),
-            "type": .string("Insulin"),
             "insulinType": .string(dose.kind),
             "deviceDelivered": .bool(false),
             "manuallyEnteredText": .bool(true),
-            "editable": .bool(true),
-            "incomplete": .bool(false),
             "meterGuid": .null,
             "cgmDeviceGuid": .null,
             "pumpGuid": .null,
