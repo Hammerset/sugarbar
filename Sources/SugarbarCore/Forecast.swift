@@ -50,13 +50,24 @@ public struct ForecastPoint: Equatable, Sendable {
     }
 }
 
+/// The Forecast as it would be without the carbs of Meal Plans whose time has not come.
+public struct ForecastWithoutUpcomingPlans: Equatable, Sendable {
+    public let points: [ForecastPoint]
+    public let lowCrossing: Date?
+
+    public init(points: [ForecastPoint], lowCrossing: Date?) {
+        self.points = points
+        self.lowCrossing = lowCrossing
+    }
+}
+
 public struct Forecast: Equatable, Sendable {
     /// Every 5 minutes from the latest Reading (its value, unchanged) until every Dose and
     /// Meal has finished acting, and at least `forecastDisplayHorizon` after the Reading.
     public let points: [ForecastPoint]
     /// Bolus units still to act at `now`.
     public let insulinOnBoard: Double
-    /// Grams of logged carbs not yet absorbed at `now`.
+    /// Grams not yet absorbed at `now`, of eaten Meals and Meal Plans whose time has come.
     public let carbsOnBoard: Double
     /// First point that drops below `Thresholds.low` from at or above it.
     public let lowCrossing: Date?
@@ -68,6 +79,8 @@ public struct Forecast: Equatable, Sendable {
     public let unexplainedRate: Double?
     /// How fast the remaining carbs absorb from now, relative to the Meals' absorption times (1 = as logged).
     public let carbAbsorptionFactor: Double
+    /// Nil when no upcoming Meal Plan is counted, so `points` already are without them.
+    public let withoutUpcomingPlans: ForecastWithoutUpcomingPlans?
 
     public init(
         points: [ForecastPoint],
@@ -77,7 +90,8 @@ public struct Forecast: Equatable, Sendable {
         highCrossing: Date?,
         trendRate: Double? = nil,
         unexplainedRate: Double? = nil,
-        carbAbsorptionFactor: Double = 1
+        carbAbsorptionFactor: Double = 1,
+        withoutUpcomingPlans: ForecastWithoutUpcomingPlans? = nil
     ) {
         self.points = points
         self.insulinOnBoard = insulinOnBoard
@@ -87,6 +101,7 @@ public struct Forecast: Equatable, Sendable {
         self.trendRate = trendRate
         self.unexplainedRate = unexplainedRate
         self.carbAbsorptionFactor = carbAbsorptionFactor
+        self.withoutUpcomingPlans = withoutUpcomingPlans
     }
 
     /// Where glucose settles once every effect has finished.
@@ -95,8 +110,15 @@ public struct Forecast: Equatable, Sendable {
     /// The CGM trend and the insulin-and-carbs model disagree by more than `forecastDisagreementMargin`.
     public var isUncertain: Bool { abs(unexplainedRate ?? 0) > forecastDisagreementMargin }
 
-    /// The lowest forecast value within `window` of the latest Reading.
-    public func lowestValue(within window: TimeInterval) -> Double? {
+    /// `lowCrossing` without upcoming Meal Plans: carbs nobody has eaten yet must not hide a low.
+    public var lowWarningCrossing: Date? {
+        if let withoutUpcomingPlans { return withoutUpcomingPlans.lowCrossing }
+        return lowCrossing
+    }
+
+    /// The lowest value within `window` of the latest Reading, without upcoming Meal Plans.
+    public func lowestWarningValue(within window: TimeInterval) -> Double? {
+        let points = withoutUpcomingPlans?.points ?? points
         guard let start = points.first?.date else { return nil }
         return points.filter { $0.date.timeIntervalSince(start) <= window }.map(\.value).min()
     }
@@ -114,7 +136,8 @@ public let retrospectiveWindow: TimeInterval = 30 * 60
 public let retrospectiveFadeDuration: TimeInterval = 60 * 60
 
 /// Where glucose is heading, summing Bolus insulin, Meal carbs and recent momentum. Meal Plans count
-/// as eaten from their planned time, including those due within `forecastDisplayHorizon`.
+/// as eaten from their planned time, including those due within `forecastDisplayHorizon`; the low
+/// Early Warnings read `withoutUpcomingPlans`, which leaves out the ones still ahead.
 /// Nil when the therapy settings are incomplete or invalid, there is no fresh in-range
 /// Reading, or the sensor is warming up. Informational; the Suggested Dose is calculated separately.
 public func forecast(
@@ -137,17 +160,13 @@ public func forecast(
 
     let model = ExponentialInsulinModel(peak: therapy.insulinPeak, duration: therapy.insulinDuration)
     let boluses = doses.filter { $0.kind == .bolus && $0.timestamp <= now }
-    let eaten = meals.filter { meal in
-        meal.isEaten
-            ? meal.timestamp <= now
-            : now.timeIntervalSince(meal.timestamp) < mealPlanLifetime && meal.timestamp <= now.addingTimeInterval(forecastDisplayHorizon)
+    func isUpcomingPlan(_ meal: Meal) -> Bool {
+        meal.isPlanned && meal.timestamp > now && meal.timestamp <= now.addingTimeInterval(forecastDisplayHorizon)
     }
+    let eaten = meals.filter { $0.countsAsEaten(at: now) }
+    let eatenAndUpcoming = meals.filter { $0.countsAsEaten(at: now) || isUpcomingPlan($0) }
     let carbRise = sensitivity / carbRatio
     let anchor = latest.timestamp
-
-    func carbsAbsorbed(_ meal: Meal, at date: Date) -> Double {
-        meal.carbsAbsorbed(at: date, therapy: therapy)
-    }
 
     func insulinEffect(at date: Date) -> Double {
         boluses.reduce(0) { total, dose in
@@ -155,71 +174,86 @@ public func forecast(
         }
     }
 
-    func carbEffect(at date: Date) -> Double {
-        eaten.reduce(0) { $0 + carbsAbsorbed($1, at: date) * carbRise }
+    struct Projection {
+        let points: [ForecastPoint]
+        let trend: CGMTrend?
+        let carbFactor: Double
     }
 
-    func modelled(at date: Date) -> Double { insulinEffect(at: date) + carbEffect(at: date) }
+    func project(_ counted: [Meal]) -> Projection {
+        func carbEffect(at date: Date) -> Double {
+            counted.reduce(0) { $0 + $1.carbsAbsorbed(at: date, therapy: therapy) * carbRise }
+        }
 
-    let carbFactor = retrospectiveCarbFactor(
-        readings: readings, latest: latest, modelled: modelled(at:), carbEffect: carbEffect(at:), range: therapy.carbFactorRange
-    )
-    /// Past the latest Reading the carbs' clock runs at `carbFactor`, easing back to real time.
-    func carbClock(_ date: Date) -> Date {
-        let ahead = date.timeIntervalSince(anchor)
-        guard ahead > 0, carbFactor != 1 else { return date }
-        let fade = retrospectiveFadeDuration
-        let warped = ahead <= fade
-            ? carbFactor * ahead + (1 - carbFactor) * ahead * ahead / (2 * fade)
-            : ahead - (1 - carbFactor) * fade / 2
-        return anchor.addingTimeInterval(warped)
+        func modelled(at date: Date) -> Double { insulinEffect(at: date) + carbEffect(at: date) }
+
+        let carbFactor = retrospectiveCarbFactor(
+            readings: readings, latest: latest, modelled: modelled(at:), carbEffect: carbEffect(at:), range: therapy.carbFactorRange
+        )
+        /// Past the latest Reading the carbs' clock runs at `carbFactor`, easing back to real time.
+        func carbClock(_ date: Date) -> Date {
+            let ahead = date.timeIntervalSince(anchor)
+            guard ahead > 0, carbFactor != 1 else { return date }
+            let fade = retrospectiveFadeDuration
+            let warped = ahead <= fade
+                ? carbFactor * ahead + (1 - carbFactor) * ahead * ahead / (2 * fade)
+                : ahead - (1 - carbFactor) * fade / 2
+            return anchor.addingTimeInterval(warped)
+        }
+
+        func effect(at date: Date) -> Double { insulinEffect(at: date) + carbEffect(at: carbClock(date)) }
+
+        let trend = cgmTrend(readings: readings, latest: latest, explained: modelled(at:))
+        var momentum = trend?.unexplained ?? 0
+        let carbRateNow = (carbEffect(at: anchor) - carbEffect(at: anchor.addingTimeInterval(-60))) / 60
+        let correctionRate = (carbFactor - 1) * carbRateNow
+        if momentum * correctionRate > 0 {
+            momentum = momentum < 0 ? min(0, momentum - correctionRate) : max(0, momentum - correctionRate)
+        }
+
+        let carbDelay = max(0, (1 - carbFactor) * retrospectiveFadeDuration / 2)
+        let effectsEnd = boluses.map { $0.timestamp.addingTimeInterval(therapy.insulinDuration) }
+            + counted.map { $0.timestamp.addingTimeInterval($0.absorptionTime(therapy) + carbDelay) }
+        let horizon = max(forecastDisplayHorizon, (effectsEnd.max() ?? anchor).timeIntervalSince(anchor))
+        let steps = Int((horizon / forecastStep).rounded(.up))
+        let disagreement = abs(trend?.unexplained ?? 0) * 60
+        var points = [ForecastPoint(date: anchor, value: latest.value)]
+        var value = latest.value
+        var previousEffect = effect(at: anchor)
+        for step in 1...steps {
+            let date = anchor.addingTimeInterval(Double(step) * forecastStep)
+            let current = effect(at: date)
+            value += current - previousEffect
+            previousEffect = current
+            let midpoint = (Double(step) - 0.5) * forecastStep
+            value += max(0, 1 - midpoint / therapy.trendBlendDuration) * momentum * forecastStep
+            let minutes = Double(step) * forecastStep / 60
+            let spread = 0.25 + 0.01 * minutes + 0.5 * disagreement * min(minutes, 60)
+            points.append(ForecastPoint(
+                date: date,
+                value: clampedToSensor(value),
+                lower: clampedToSensor(value - spread),
+                upper: clampedToSensor(value + spread)
+            ))
+        }
+        return Projection(points: points, trend: trend, carbFactor: carbFactor)
     }
 
-    func effect(at date: Date) -> Double { insulinEffect(at: date) + carbEffect(at: carbClock(date)) }
-
-    let trend = cgmTrend(readings: readings, latest: latest, explained: modelled(at:))
-    var momentum = trend?.unexplained ?? 0
-    let carbRateNow = (carbEffect(at: anchor) - carbEffect(at: anchor.addingTimeInterval(-60))) / 60
-    let correctionRate = (carbFactor - 1) * carbRateNow
-    if momentum * correctionRate > 0 {
-        momentum = momentum < 0 ? min(0, momentum - correctionRate) : max(0, momentum - correctionRate)
-    }
-
-    let carbDelay = max(0, (1 - carbFactor) * retrospectiveFadeDuration / 2)
-    let effectsEnd = boluses.map { $0.timestamp.addingTimeInterval(therapy.insulinDuration) }
-        + eaten.map { $0.timestamp.addingTimeInterval($0.absorptionTime(therapy) + carbDelay) }
-    let horizon = max(forecastDisplayHorizon, (effectsEnd.max() ?? anchor).timeIntervalSince(anchor))
-    let steps = Int((horizon / forecastStep).rounded(.up))
-    let disagreement = abs(trend?.unexplained ?? 0) * 60
-    var points = [ForecastPoint(date: anchor, value: latest.value)]
-    var value = latest.value
-    var previousEffect = effect(at: anchor)
-    for step in 1...steps {
-        let date = anchor.addingTimeInterval(Double(step) * forecastStep)
-        let current = effect(at: date)
-        value += current - previousEffect
-        previousEffect = current
-        let midpoint = (Double(step) - 0.5) * forecastStep
-        value += max(0, 1 - midpoint / therapy.trendBlendDuration) * momentum * forecastStep
-        let minutes = Double(step) * forecastStep / 60
-        let spread = 0.25 + 0.01 * minutes + 0.5 * disagreement * min(minutes, 60)
-        points.append(ForecastPoint(
-            date: date,
-            value: clampedToSensor(value),
-            lower: clampedToSensor(value - spread),
-            upper: clampedToSensor(value + spread)
-        ))
-    }
+    let shown = project(eatenAndUpcoming)
+    let withoutUpcoming = eaten.count == eatenAndUpcoming.count ? nil : project(eaten).points
 
     return Forecast(
-        points: points,
+        points: shown.points,
         insulinOnBoard: boluses.reduce(0) { $0 + $1.units * model.remainingFraction(after: now.timeIntervalSince($1.timestamp)) },
-        carbsOnBoard: eaten.filter { $0.timestamp <= now }.reduce(0) { $0 + $1.carbsGrams - carbsAbsorbed($1, at: now) },
-        lowCrossing: firstCrossing(points) { $0 < thresholds.low },
-        highCrossing: firstCrossing(points) { $0 > thresholds.high },
-        trendRate: trend.map { $0.rate * 60 },
-        unexplainedRate: trend.map { $0.unexplained * 60 },
-        carbAbsorptionFactor: carbFactor
+        carbsOnBoard: eaten.reduce(0) { $0 + $1.carbsGrams - $1.carbsAbsorbed(at: now, therapy: therapy) },
+        lowCrossing: firstCrossing(shown.points) { $0 < thresholds.low },
+        highCrossing: firstCrossing(shown.points) { $0 > thresholds.high },
+        trendRate: shown.trend.map { $0.rate * 60 },
+        unexplainedRate: shown.trend.map { $0.unexplained * 60 },
+        carbAbsorptionFactor: shown.carbFactor,
+        withoutUpcomingPlans: withoutUpcoming.map { points in
+            ForecastWithoutUpcomingPlans(points: points, lowCrossing: firstCrossing(points) { $0 < thresholds.low })
+        }
     )
 }
 

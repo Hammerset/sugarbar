@@ -114,8 +114,8 @@ public extension TherapySettings {
 }
 
 public extension Settings {
-    /// Suggestions the user has not dismissed; a dismissed one returns once the estimate moves
-    /// more than the Suggestion margin away from the value dismissed.
+    /// Suggestions made against the working values in place now that the user has not dismissed; a
+    /// dismissed one returns once the estimate moves more than the Suggestion margin away from the value dismissed.
     func visibleSuggestions(
         _ estimate: TherapyEstimate?,
         forecastLearning: ForecastLearning? = nil,
@@ -123,14 +123,14 @@ public extension Settings {
     ) -> [TherapySuggestion] {
         let forecastSuggestions = (forecastLearning?.suggestions ?? []).filter { therapy.isValidAccepting($0) }
         return ((estimate?.suggestions ?? []) + forecastSuggestions).filter { suggestion in
-            guard therapy[suggestion.quantity] != suggestion.suggested else { return false }
+            guard isCurrent(suggestion), therapy[suggestion.quantity] != suggestion.suggested else { return false }
             guard let dismissed = therapyLearning.dismissed[suggestion.quantity] else { return true }
             return abs(log(suggestion.suggested / dismissed)) > log(1 + margin)
         }
     }
 
     func accepting(_ suggestion: TherapySuggestion, at date: Date) -> Settings {
-        guard therapy.isValidAccepting(suggestion) else { return self }
+        guard isCurrent(suggestion), therapy.isValidAccepting(suggestion) else { return self }
         var updated = self
         updated.therapy[suggestion.quantity] = suggestion.suggested
         updated.therapyLearning.dismissed[suggestion.quantity] = nil
@@ -143,6 +143,10 @@ public extension Settings {
         ))
         updated.therapyLearning.recordVersion(updated.therapy, previous: therapy, at: date, evidence: "Suggested from \(suggestion.evidence)")
         return updated
+    }
+
+    private func isCurrent(_ suggestion: TherapySuggestion) -> Bool {
+        therapy[suggestion.quantity] == suggestion.current
     }
 
     func dismissing(_ suggestion: TherapySuggestion) -> Settings {

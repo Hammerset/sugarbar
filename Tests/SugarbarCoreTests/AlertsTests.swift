@@ -76,12 +76,10 @@ import Testing
         #expect(step(3.0, at: 0, state: AlertState(), readingAge: 10 * 60).notifications.isEmpty)
     }
 
-    @Test func noAlertDuringWarmUp() {
-        let decision = step(
-            3.0, at: 0, state: AlertState(), readingAge: 10 * 60,
-            sensorActivation: start.addingTimeInterval(-10 * 60)
-        )
-        #expect(decision.notifications.isEmpty)
+    @Test func aFreshReadingAlertsDuringWarmUpAndAStaleOneDoesNot() {
+        let warmingUp = start.addingTimeInterval(-10 * 60)
+        #expect(step(3.0, at: 0, state: AlertState(), sensorActivation: warmingUp).notifications.map(\.reason) == [.entered])
+        #expect(step(3.0, at: 0, state: AlertState(), readingAge: 10 * 60, sensorActivation: warmingUp).notifications.isEmpty)
     }
 
     @Test func snoozeSuppressesWithoutRecordingSoItFiresAfterwards() {
@@ -205,6 +203,52 @@ import Testing
         defaults.isEnabled = true
         #expect(conditions(value: 9, highIn: 10, settings: defaults).isEmpty)
         #expect(conditions(value: 4.6, lowIn: 10, settings: .default).isEmpty)
+    }
+
+    @Test func aMealPlanStillAheadDoesNotHideHeadingLow() throws {
+        let therapy = TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)
+        let latest = Reading(value: 7, timestamp: now, trend: .notDetermined)
+        let preBolus = InsulinDose(kind: .bolus, units: 6, timestamp: now.addingTimeInterval(-45 * 60), insulinName: nil, deviceName: nil)
+        let plan = Meal(timestamp: now.addingTimeInterval(15 * 60), carbsGrams: 60, summary: "Dinner", state: .planned)
+        func run(_ meals: [Meal]) throws -> Forecast {
+            try #require(forecast(
+                readings: [latest], doses: [preBolus], meals: meals, therapy: therapy,
+                thresholds: .standard, sensorActivation: nil, now: now
+            ))
+        }
+        var settings = settings
+        settings.predictedLowLead = 60 * 60
+        func families(_ forecast: Forecast) -> [String] {
+            forecastAlertConditions(forecast: forecast, latest: latest, now: now, thresholds: .standard, settings: settings).map(\.family)
+        }
+
+        let planned = try run([plan])
+        let unplanned = try run([])
+        #expect(planned.lowCrossing == nil)
+        #expect(planned.eventual > unplanned.eventual + 5)
+        #expect(families(planned) == [ForecastAlertFamily.low])
+        #expect(planned.withoutUpcomingPlans?.points == unplanned.points)
+        #expect(unplanned.withoutUpcomingPlans == nil)
+        #expect(families(unplanned) == [ForecastAlertFamily.low])
+    }
+
+    @Test func anEarlyWarningKeepsItsStateWhileThereIsNoForecast() {
+        var all = Settings.default
+        all.alerts = settings
+        let latest = Reading(value: 4.6, timestamp: now.addingTimeInterval(-60), trend: .falling)
+        let headingLow = Forecast(
+            points: [ForecastPoint(date: latest.timestamp, value: 4.6)], insulinOnBoard: 0, carbsOnBoard: 0,
+            lowCrossing: now.addingTimeInterval(10 * 60), highCrossing: nil
+        )
+        func decide(_ forecast: Forecast?, state: AlertState, at date: Date) -> AlertDecision {
+            alertDecision(latest: latest, sensorActivation: nil, forecast: forecast, settings: all, state: state, now: date)
+        }
+        let warned = decide(headingLow, state: AlertState(), at: now)
+        #expect(warned.notifications.map(\.family) == [ForecastAlertFamily.low])
+        let withoutForecast = decide(nil, state: warned.state, at: now.addingTimeInterval(60))
+        #expect(withoutForecast.notifications.isEmpty && withoutForecast.resolvedFamilies.isEmpty)
+        #expect(withoutForecast.state == warned.state)
+        #expect(decide(headingLow, state: withoutForecast.state, at: now.addingTimeInterval(120)).notifications.isEmpty)
     }
 
     @Test func staysOnPastTheLeadOnceWarned() {

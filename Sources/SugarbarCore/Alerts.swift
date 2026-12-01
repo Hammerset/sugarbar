@@ -189,11 +189,13 @@ public struct AlertDecision: Equatable, Sendable {
 
 /// Pass `nil` conditions when the data can't be judged (stale, warm-up): state is held
 /// rather than reset, so a gap in data neither alerts nor counts as a return to range.
+/// `holding` does the same for single families.
 public func evaluateAlerts(
     conditions: [AlertCondition]?,
     state: AlertState,
     now: Date,
-    snoozedUntil: Date? = nil
+    snoozedUntil: Date? = nil,
+    holding: Set<String> = []
 ) -> AlertDecision {
     guard let conditions else {
         return AlertDecision(notifications: [], resolvedFamilies: [], state: state)
@@ -234,7 +236,11 @@ public func evaluateAlerts(
         }
     }
 
-    let resolved = state.entries.keys.filter { strongest[$0] == nil }.sorted()
+    for family in holding where strongest[family] == nil {
+        next.entries[family] = state.entries[family]
+    }
+
+    let resolved = state.entries.keys.filter { strongest[$0] == nil && !holding.contains($0) }.sorted()
     return AlertDecision(notifications: notifications, resolvedFamilies: resolved, state: next)
 }
 
@@ -243,8 +249,8 @@ public enum GlucoseAlertFamily {
     public static let high = "glucose.high"
 }
 
-/// Conditions for the latest Reading's Band. `nil` when there's no live Reading to judge.
-/// A disabled urgent level falls back to its non-urgent sibling, never the reverse.
+/// Conditions for the latest Reading's Band. `nil` when there's no live Reading to judge; a fresh
+/// Reading counts even during warm-up. A disabled urgent level falls back to its non-urgent sibling, never the reverse.
 public func glucoseAlertConditions(
     latest: Reading?,
     sensorActivation: Date?,
@@ -285,11 +291,13 @@ public enum ForecastAlertFamily {
     public static let low = "forecast.low"
     public static let high = "forecast.high"
     public static let fallingFast = "forecast.fallingFast"
+    public static let all: Set<String> = [low, high, fallingFast]
 }
 
 /// Early warnings when the Forecast crosses the low threshold within `predictedLowLead`
 /// or the high threshold within `predictedHighLead`, and when a falling CGM trend projects
-/// glucose under `fallingFastThreshold` within `fallingFastWindow`. Quiet while the latest Reading is
+/// glucose under `fallingFastThreshold` within `fallingFastWindow`. The two low warnings read the Forecast
+/// without upcoming Meal Plans, so carbs nobody has eaten yet never hide them. Quiet while the latest Reading is
 /// already past that threshold, since the glucose alert covers it. `alerting` holds the
 /// families already warned about: those stay on while the crossing is within twice the
 /// lead, so a crossing hovering at the edge of the window does not re-alert every poll.
@@ -315,7 +323,7 @@ public func forecastAlertConditions(
 
     var conditions: [AlertCondition] = []
     if settings.predictsLow, band != .low, band != .urgentLow,
-       let minutes = minutesUntil(forecast.lowCrossing, family: ForecastAlertFamily.low, lead: settings.predictedLowLead) {
+       let minutes = minutesUntil(forecast.lowWarningCrossing, family: ForecastAlertFamily.low, lead: settings.predictedLowLead) {
         conditions.append(AlertCondition(
             family: ForecastAlertFamily.low,
             rank: 0,
@@ -329,7 +337,7 @@ public func forecastAlertConditions(
     let fallingFastWindow = settings.fallingFastWindow * (alerting.contains(ForecastAlertFamily.fallingFast) ? 2 : 1)
     if settings.predictsFallingFast, band != .low, band != .urgentLow,
        let rate = forecast.trendRate, rate < 0,
-       let lowest = forecast.lowestValue(within: fallingFastWindow), lowest < settings.fallingFastThreshold {
+       let lowest = forecast.lowestWarningValue(within: fallingFastWindow), lowest < settings.fallingFastThreshold {
         let threshold = formatMmolPerL(settings.fallingFastThreshold)
         conditions.append(AlertCondition(
             family: ForecastAlertFamily.fallingFast,
@@ -354,6 +362,41 @@ public func forecastAlertConditions(
         ))
     }
     return conditions
+}
+
+/// Glucose Alerts and Early Warnings for one poll. With a live Reading but no Forecast, the
+/// Early Warnings keep their state, so they do not fire again as new when the Forecast returns.
+public func alertDecision(
+    latest: Reading?,
+    sensorActivation: Date?,
+    forecast: Forecast?,
+    settings: Settings,
+    state: AlertState,
+    now: Date
+) -> AlertDecision {
+    let conditions = glucoseAlertConditions(
+        latest: latest,
+        sensorActivation: sensorActivation,
+        now: now,
+        thresholds: settings.thresholds,
+        settings: settings.alerts
+    ).map {
+        $0 + forecastAlertConditions(
+            forecast: forecast,
+            latest: latest,
+            now: now,
+            thresholds: settings.thresholds,
+            settings: settings.alerts,
+            alerting: Set(state.entries.keys)
+        )
+    }
+    return evaluateAlerts(
+        conditions: conditions,
+        state: state,
+        now: now,
+        snoozedUntil: settings.alerts.snoozedUntil,
+        holding: settings.alerts.isEnabled && forecast == nil ? ForecastAlertFamily.all : []
+    )
 }
 
 public protocol AlertStateStore: Sendable {

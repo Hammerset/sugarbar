@@ -66,11 +66,14 @@ private func warning(
         #expect(result.endsBelowLow)
     }
 
-    @Test func plannedMealsAndLaterMealsAreNotCounted() throws {
-        let planned = Meal(timestamp: t1650, carbsGrams: 80, summary: "", state: .planned)
+    @Test func mealPlansCountFromTheirTimeAndLaterMealsNever() throws {
+        let upcoming = Meal(timestamp: t1715.addingTimeInterval(60), carbsGrams: 80, summary: "", state: .planned)
         let later = Meal(timestamp: t1715.addingTimeInterval(60), carbsGrams: 80, summary: "")
-        let result = try #require(warning(doses: [bolus(3, at: t1640)], meals: [planned, later]))
-        #expect(result.carbsOnBoard == 0)
+        let doses = [bolus(3, at: t1640)]
+        #expect(try #require(warning(doses: doses, meals: [upcoming, later])).carbsOnBoard == 0)
+
+        let due = Meal(timestamp: t1650, carbsGrams: 80, summary: "", state: .planned)
+        #expect(try #require(warning(doses: doses, meals: [due])).carbsOnBoard == #require(warning(doses: doses, meals: [dinner])).carbsOnBoard)
     }
 
     @Test func noWarningBelowBothThresholds() {

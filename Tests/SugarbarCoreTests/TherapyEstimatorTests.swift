@@ -245,6 +245,20 @@ private func relativeError(_ value: Double?, _ truth: Double) -> Double {
         #expect(accepted.visibleSuggestions(later).isEmpty)
     }
 
+    @Test func aSuggestionIsHiddenAndRefusedOnceItsWorkingValueChanges() {
+        var settings = Settings.default
+        settings.therapy = TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)
+        let suggestion = TherapySuggestion(quantity: .insulinSensitivity, current: 2.5, suggested: 2.0, episodeCount: 6, days: 10)
+        let estimate = TherapyEstimate(computedAt: Date(), sensitivity: nil, carbRatio: nil, carbRatioBasis: nil, unresolvedMealEpisodes: 0, rejections: [:], suggestions: [suggestion])
+        #expect(settings.visibleSuggestions(estimate) == [suggestion])
+
+        var therapy = settings.therapy
+        therapy.insulinSensitivity = 3.5
+        let changed = settings.editingTherapy(therapy, at: Date())
+        #expect(changed.visibleSuggestions(estimate).isEmpty)
+        #expect(changed.accepting(suggestion, at: Date()) == changed)
+    }
+
     @Test func plannedMealsAreNotEvidenceUntilEaten() {
         let date = Date(timeIntervalSince1970: 1_794_488_820)
         #expect(mealCountsAsEvidence(Meal(timestamp: date, carbsGrams: 60, summary: "Pizza")))

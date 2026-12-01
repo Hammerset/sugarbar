@@ -23,27 +23,13 @@ public final class GlucoseAlerter {
         // Read fresh: the other device or a background launch may have changed alert settings.
         let settings = settingsStore.load()
         let state = stateStore.load()
-        let conditions = glucoseAlertConditions(
+        let decision = alertDecision(
             latest: latest,
             sensorActivation: sensorActivation,
-            now: now,
-            thresholds: settings.thresholds,
-            settings: settings.alerts
-        ).map {
-            $0 + forecastAlertConditions(
-                forecast: forecast,
-                latest: latest,
-                now: now,
-                thresholds: settings.thresholds,
-                settings: settings.alerts,
-                alerting: Set(state.entries.keys)
-            )
-        }
-        let decision = evaluateAlerts(
-            conditions: conditions,
+            forecast: forecast,
+            settings: settings,
             state: state,
-            now: now,
-            snoozedUntil: settings.alerts.snoozedUntil
+            now: now
         )
         stateStore.save(decision.state)
 

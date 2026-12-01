@@ -65,6 +65,18 @@ import Testing
         #expect(pooledMeals.map(\.summary) == ["2 meals"])
     }
 
+    @Test func dayAndWeekBucketsStartAtLocalMidnightAcrossDaylightSaving() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Oslo")!
+        func local(_ month: Int, _ day: Int, _ hour: Int) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: 30)))
+        }
+        // 25 Oct 2026 has 25 hours in Oslo; both dates are Mondays.
+        #expect(try markerBucketStart(local(10, 25, 23), bucket: 86400, calendar: calendar) == calendar.startOfDay(for: local(10, 25, 0)))
+        #expect(try markerBucketStart(local(7, 15, 12), bucket: 7 * 86400, calendar: calendar) == calendar.startOfDay(for: local(7, 13, 0)))
+        #expect(try markerBucketStart(local(12, 3, 12), bucket: 7 * 86400, calendar: calendar) == calendar.startOfDay(for: local(11, 30, 0)))
+    }
+
     @Test func labelGroupsMergeMarkersWithinALabelWidthOfTheGroupStart() {
         let start = Date(timeIntervalSince1970: 0)
         let minutes: [Double] = [30, 0, 2, 9, 12, 60]
