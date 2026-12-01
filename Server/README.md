@@ -2,7 +2,7 @@
 
 A small sync server for sugarbar: every device keeps working from its own files and syncs Meals, manual Doses and settings, Readings and Glooko Doses through this server into Postgres. The wire contract (v1) and the decisions behind it are in [issue #47](https://github.com/Hammerset/sugarbar/issues/47).
 
-It is a Swift package (Hummingbird 2 + PostgresNIO) that runs on macOS and Linux, shipped as a container so it runs the same locally, on Fly.io or on Google Cloud Run. Sync payloads are opaque JSON to the sync routes. The [MCP endpoint](#claude-mcp) depends on `SugarbarCore` from the app package (`..`), so Insulin on Board, the Forecast, the learned settings and the snapshot are computed by the apps' own code; the parts of `SugarbarCore` that need Apple frameworks (Keychain, CryptoKit, ImageIO, the sync engine) are left out on Linux. Because of that the image builds from the repository root (`docker-compose.yml` sets the context to `..`, and `Dockerfile.dockerignore` sends only the two packages).
+It is a Swift package (Hummingbird 2 + PostgresNIO) that runs on macOS and Linux, shipped as a container so it runs the same locally, on Fly.io or on Google Cloud Run. Sync payloads are opaque JSON to the sync routes. The [MCP endpoint](#claude-mcp) depends on `SugarbarCore` from the app package (`..`), so Insulin on Board, the Forecast, the learned settings and the snapshot are computed by the apps' own code; the parts of `SugarbarCore` that need Apple frameworks (Keychain, CryptoKit, the sync engine) are left out on Linux. Because of that the image builds from the repository root (`docker-compose.yml` sets the context to `..`, and `Dockerfile.dockerignore` sends only the two packages).
 
 ## Run locally
 
@@ -180,7 +180,7 @@ docker compose exec -T db pg_dump -U sugarbar -Fc sugarbar > sugarbar-$(date +%F
 docker compose exec -T db pg_restore -U sugarbar -d sugarbar --clean --if-exists < sugarbar-2026-11-16.dump
 ```
 
-For the local server, `backup/install.sh` installs a launchd agent (`com.sugarbar.server-backup`) that runs `backup/backup.sh` daily at 03:30 (or at the next wake): a `pg_dump -Fc` of `sugarbar-db-1` into `~/Documents/privat/sugarbar-backups`, keeping the newest 14 (`SUGARBAR_BACKUP_DIR`, `SUGARBAR_BACKUP_KEEP` override). It logs to `~/Library/Logs/sugarbar-backup.log`; run it at once with `launchctl kickstart gui/$(id -u)/com.sugarbar.server-backup`. Check a dump by restoring it into a throwaway database:
+For the local server, `backup/install.sh` installs a launchd agent (`com.sugarbar.server-backup`) that runs `backup/backup.sh` daily at 03:30 (or at the next wake): a `pg_dump -Fc` of `sugarbar-db-1` into `~/Documents/privat/sugarbar-backups`, keeping the newest 14. Three environment variables override those: `SUGARBAR_BACKUP_DIR` (where the dumps go), `SUGARBAR_DB_CONTAINER` (the Postgres container to dump, for a compose project not named `sugarbar`) and `SUGARBAR_BACKUP_KEEP` (how many dumps to keep). They apply as they are when you run `backup/backup.sh` by hand; the launchd agent passes none, so for the nightly run add them under an `EnvironmentVariables` dictionary in `backup/com.sugarbar.server-backup.plist` and run `backup/install.sh` again. It logs to `~/Library/Logs/sugarbar-backup.log`; run it at once with `launchctl kickstart gui/$(id -u)/com.sugarbar.server-backup`. Check a dump by restoring it into a throwaway database:
 
 ```sh
 docker exec sugarbar-db-1 createdb -U sugarbar restore_test

@@ -75,11 +75,6 @@ public struct AlertSettings: Equatable, Sendable, Codable {
     public static let fallingFastThresholdRange: ClosedRange<Double> = 3.9...7.0
     public static let fallingFastWindowRange: ClosedRange<TimeInterval> = (10 * 60)...(45 * 60)
 
-    public func isSnoozed(at now: Date) -> Bool {
-        guard let snoozedUntil else { return false }
-        return now < snoozedUntil
-    }
-
     private enum CodingKeys: String, CodingKey {
         case isEnabled, enabledLevels, lowRepeatInterval, highRepeatInterval, snoozedUntil
         case predictsLow, predictedLowLead, predictsHigh, predictedHighLead
@@ -422,20 +417,5 @@ public final class UserDefaultsAlertStateStore: AlertStateStore, @unchecked Send
     public func save(_ state: AlertState) {
         guard let data = try? JSONEncoder().encode(state) else { return }
         defaults.set(data, forKey: Self.key)
-    }
-}
-
-public final class InMemoryAlertStateStore: AlertStateStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var state = AlertState()
-
-    public init() {}
-
-    public func load() -> AlertState {
-        lock.withLock { state }
-    }
-
-    public func save(_ state: AlertState) {
-        lock.withLock { self.state = state }
     }
 }

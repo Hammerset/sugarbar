@@ -20,9 +20,9 @@ import Testing
     }
 
     @Test func storeRoundTripsMeals() {
-        let suite = "sugarbar.test.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let scratch = TestDefaults()
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
         let store = UserDefaultsMealStore(defaults: defaults)
         #expect(store.load().isEmpty)
 

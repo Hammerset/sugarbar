@@ -140,6 +140,22 @@ _Avoid_: accuracy score, performance.
 Re-running the Forecast at past moments from History as it was then, with the current or candidate Therapy Settings, to see which predicts best.
 _Avoid_: simulation, backtest (fine in code).
 
+**Calibration**:
+Fitting the Forecast's Therapy Settings to History as one set: insulin peak, duration and sensitivity on stretches after a Bolus with no Meal near it, then carb ratio and absorption time on stretches after a Meal. Done by **Replaying** over the last 90 days, with the most recent 7 days held out to check what the older days fitted. It never changes a setting itself.
+_Avoid_: tuning, auto-tune, training; backtest (the code's name for scoring a replay, fine in code).
+
+**Calibration Proposal**:
+The changes a **Calibration** offers, to approve or reject together: the best values within 15% of the current ones, shown only when they predict the held-out days at least 3% better and enough Boluses and Meals are behind them. Approving applies all of them; rejecting hides the proposal until a Calibration proposes other values.
+_Avoid_: Suggestion (that moves one setting from a Learned Estimate or a replay of one parameter), recommendation.
+
+**Excluded Day**:
+A calendar day the user marks as not representative of how their insulin usually works, with a reason: sick, exercise, alcohol, sensor issue or other. **Calibration** ignores its Readings; everything else still counts the day.
+_Avoid_: skipped day, bad day, outlier.
+
+**Therapy Version**:
+The whole set of **Therapy Settings** as it stood from one change until the next, with the date and where the change came from. The newest 30 are kept. Rolling back to one restores its settings as a new Therapy Version.
+_Avoid_: snapshot (that is the **Claude Snapshot**), revision, backup; Change Log entry (that is one setting's old and new value).
+
 **Insulin on Board**:
 Bolus units still to act at a moment, from each Dose's exponential activity curve. Basal is not counted.
 _Avoid_: IOB in UI text, active insulin.
@@ -192,10 +208,13 @@ _Avoid_: initial import, onboarding.
 - A carb ratio is only learned given a sensitivity (the learned one when it has enough evidence, else the working one): one Meal Episode cannot separate the two.
 - A **Suggestion** changes **Therapy Settings** only when the user accepts it; every accepted or typed change goes in the **Change Log**.
 - A Suggestion from **Replaying** moves a setting at most 20% at a time; while an insulin timing Suggestion is pending, no absorption time is suggested.
+- A **Calibration Proposal** changes **Therapy Settings** only when the user approves it, and it is dropped once the settings it was made against have changed.
+- Every change to **Therapy Settings** (by hand, an accepted **Suggestion**, an approved **Calibration Proposal**, a rollback) keeps a **Therapy Version** and goes in the **Change Log**.
+- **Calibration** also leaves out Readings where glucose rose more than insulin explains with no **Meal** logged; that is found from History, not marked as an **Excluded Day**.
 - The **Forecast Log** stays on its device; **Sync** carries the settings it was made with, not the log.
 - A **Claude Snapshot** covers exactly the range selected on the chart; beyond 3 days, days before the last 3 collapse to one line each.
 - Meals live in each device's App Group (phone and widget; the Mac on its own). Eaten phone Meals are mirrored to Apple Health (carbs, plus fat, protein and energy when known), and editing or deleting one updates or removes its Health samples; Meal Plans and Mac Meals are not. With **Sync**, a Meal logged on one device reaches the other; the phone mirrors Meals that arrive through Sync to Apple Health too, and the Mac never writes Health. Eaten Meals reach Glooko only through the **Glooko Bridge**, and carbs logged in the Glooko app come back as Meals through it.
-- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log**; poll cadence, the followed connection, sign-ins and each device's record of posted **Alerts** stay per device.
+- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log** with **Excluded Days**, **Therapy Versions** and a rejected **Calibration Proposal**; poll cadence, the followed connection, sign-ins and each device's record of posted **Alerts** stay per device.
 
 ## Example dialogue
 
