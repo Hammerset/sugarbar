@@ -70,6 +70,14 @@ public struct MealPlan: Equatable, Sendable, Codable {
 
     public var remainingUnits: Double { max(0, units - takenUnits) }
 
+    /// The planned dose as text for Claude; nil when no dose was planned.
+    public var doseText: String? {
+        guard units > 0 else { return nil }
+        var text = "dose planned \(formatUnits(units)) u for \(formatGrams(carbsGrams)) g, \(formatUnits(takenUnits)) u logged so far"
+        if let laterNote, !laterNote.isEmpty, remainingUnits > 0 { text += ", rest: \(laterNote)" }
+        return text
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         carbsGrams = try container.decodeIfPresent(Double.self, forKey: .carbsGrams) ?? 0

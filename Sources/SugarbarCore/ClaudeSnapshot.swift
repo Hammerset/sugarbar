@@ -311,10 +311,7 @@ private struct SnapshotBuilder {
     }
 
     private func planDetail(_ meal: Meal) -> String {
-        guard let plan = meal.plan, plan.units > 0 else { return "" }
-        var text = ", dose planned \(formatUnits(plan.units)) u, \(formatUnits(plan.takenUnits)) u logged so far"
-        if let note = plan.laterNote, !note.isEmpty, plan.remainingUnits > 0 { text += ", rest: \(note)" }
-        return text
+        meal.plan?.doseText.map { ", " + $0 } ?? ""
     }
 
     private func onBoard() -> String {

@@ -213,11 +213,7 @@ enum MCPTools {
         if let macros = macroLine(fat: meal.fatGrams, protein: meal.proteinGrams, energy: meal.energyKcal) { parts.append(macros) }
         parts.append("absorption \(meal.carbAbsorption.rawValue)")
         parts.append(meal.state.rawValue)
-        if let plan = meal.plan, plan.units > 0 {
-            var text = "dose planned \(formatUnits(plan.units)) u for \(formatGrams(plan.carbsGrams)) g, \(formatUnits(plan.takenUnits)) u logged"
-            if let later = plan.laterNote, !later.isEmpty { text += ", rest: \(later)" }
-            parts.append(text)
-        }
+        if let dose = meal.plan?.doseText { parts.append(dose) }
         parts.append("id \(meal.id.uuidString)")
         if let state = glooko?.state(of: meal) { parts.append("Glooko: \(state.rawValue)") }
         return parts.joined(separator: "; ")
