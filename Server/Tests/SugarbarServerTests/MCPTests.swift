@@ -1,0 +1,183 @@
+import Foundation
+import HTTPTypes
+import HummingbirdTesting
+import NIOCore
+import SugarbarCore
+import Testing
+@testable import SugarbarServer
+
+private typealias JSON = SugarbarServer.JSONValue
+
+@Suite struct MCPTests {
+    @Test func mcpNeedsATokenAndRefusesBrowsers() async throws {
+        let token = try await createAccount()
+        try await withServer { client in
+            let anonymous = try await client.mcp(token: nil, "tools/list")
+            #expect(anonymous.status == .unauthorized)
+            #expect(anonymous.headers[.wwwAuthenticate]?.hasPrefix("Bearer") == true)
+            #expect(try await client.mcp(token: "sb_wrong", "tools/list").status == .unauthorized)
+
+            let browser = try await client.execute(
+                uri: "/mcp", method: .post,
+                headers: [.contentType: "application/json", .authorization: "Bearer \(token)", .origin: "https://evil.example"],
+                body: ByteBuffer(string: #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            )
+            #expect(browser.status == .forbidden)
+            #expect(try await client.execute(uri: "/mcp", method: .get, headers: [.authorization: "Bearer \(token)"]).status == .methodNotAllowed)
+        }
+    }
+
+    @Test func initializeThenListTools() async throws {
+        let token = try await createAccount()
+        try await withServer { client in
+            let initialize = try await client.rpc(token: token, "initialize", ["protocolVersion": .string("2025-06-18"), "capabilities": .object([:])])
+            #expect(initialize.result?["protocolVersion"] == .string("2025-06-18"))
+            #expect(initialize.result?["serverInfo"]?.objectValue?["name"] == .string("sugarbar"))
+
+            let initialized = try await client.mcp(token: token, body: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            #expect(initialized.status == .accepted)
+
+            guard case .array(let tools) = try await client.rpc(token: token, "tools/list").result?["tools"] else {
+                Issue.record("no tools")
+                return
+            }
+            let names = Set(tools.compactMap { $0.objectValue?["name"]?.stringValue })
+            #expect(names == ["summary", "get_glucose", "get_doses", "get_meals", "get_state_at", "get_learned_therapy",
+                              "log_meal", "edit_meal", "delete_meal", "log_dose", "delete_dose"])
+
+            #expect(try await client.rpc(token: token, "resources/list").error == -32601)
+            #expect(try await client.rpc(token: token, "tools/call", ["name": .string("nope")]).error == -32602)
+        }
+    }
+
+    @Test func glucoseToolReturnsOnlyTheRequestedRange() async throws {
+        let token = try await createAccount()
+        let start = Int64(Date().timeIntervalSince1970 / 300) * 300 - 3 * 3600
+        try await withServer { client in
+            let readings = (0..<36).map { ["t": Double(start + Int64($0) * 300), "v": 4 + Double($0) / 10, "trend": 3] }
+            _ = try await client.decode(Stored.self, .post, "/v1/readings", token: token, json: ["readings": readings])
+            let utc = LocalClock(timeZone: TimeZone(identifier: "UTC")!)
+            let from = utc.iso(Date(timeIntervalSince1970: TimeInterval(start + 10 * 300)))
+            let to = utc.iso(Date(timeIntervalSince1970: TimeInterval(start + 12 * 300)))
+
+            let text = try await client.tool(token: token, "get_glucose", ["from": .string(from), "to": .string(to), "resolution_minutes": .int(0), "time_zone": .string("UTC")])
+            #expect(text.contains("3 Readings"))
+            #expect(text.contains(" 5.0\n") && text.contains(" 5.1\n") && text.hasSuffix(" 5.2"))
+            #expect(!text.contains(" 4.9") && !text.contains(" 5.3"))
+        }
+    }
+
+    @Test func mealWrittenOverMCPReachesOtherDevicesThroughSync() async throws {
+        let token = try await createAccount()
+        try await withServer { client in
+            let logged = try await client.tool(token: token, "log_meal", ["carbs_g": .int(45), "fat_g": .int(12), "absorption": .string("slow"), "note": .string("Oatmeal")])
+            let id = try #require(logged.firstMatch(of: /id ([0-9A-F-]{36})/)?.1).description
+
+            var meal = try await syncedMeal(client, token: token, id: id)
+            #expect(meal?.carbsGrams == 45 && meal?.fatGrams == 12 && meal?.carbAbsorption == .slow && meal?.summary == "Oatmeal" && meal?.isEaten == true)
+            #expect(try await client.tool(token: token, "log_meal", ["carbs_g": .int(45)]).hasPrefix("Not logged"))
+
+            _ = try await client.tool(token: token, "edit_meal", ["id": .string(id.lowercased()), "carbs_g": .int(50)])
+            meal = try await syncedMeal(client, token: token, id: id)
+            #expect(meal?.carbsGrams == 50 && meal?.fatGrams == 12 && meal?.summary == "Oatmeal")
+            #expect(try await client.tool(token: token, "get_meals", [:]).contains("50 g carbs \"Oatmeal\""))
+
+            _ = try await client.tool(token: token, "delete_meal", ["id": .string(id)])
+            let deleted = try await client.syncAll(token: token).first { $0.kind == "meal" && $0.id == id }
+            #expect(deleted?.deleted == true)
+            #expect(try await client.tool(token: token, "get_meals", [:]).hasPrefix("No Meals"))
+            #expect(try await client.tool(token: token, "delete_meal", ["id": .string(id)]).hasPrefix("No Meal with id"))
+        }
+    }
+
+    @Test func manualDoseWrittenOverMCPReachesSyncAndYieldsToItsPenDose() async throws {
+        let token = try await createAccount()
+        let now = Date()
+        try await withServer { client in
+            let logged = try await client.tool(token: token, "log_dose", ["kind": .string("bolus"), "units": .int(4), "insulin_name": .string("NovoRapid"), "time": .string(LocalClock(timeZone: .gmt).iso(now.addingTimeInterval(-300)))])
+            let id = try #require(logged.firstMatch(of: /id (manual-[0-9A-F-]{36})/)?.1).description
+
+            let record = try #require(try await client.syncAll(token: token).first { $0.kind == "manualDose" && $0.id == id })
+            let dose = try JSONDecoder().decode(InsulinDose.self, from: JSONEncoder().encode(record.payload))
+            #expect(dose.isManual && dose.id == id && dose.units == 4 && dose.kind == .bolus && dose.insulinName == "NovoRapid")
+            #expect(try await client.tool(token: token, "log_dose", ["kind": .string("bolus"), "units": .int(4)]).hasPrefix("Not logged"))
+            #expect(try await client.tool(token: token, "get_doses", [:]).contains("bolus 4 u NovoRapid — manual, id \(id)\n"))
+
+            let pen = InsulinDose(kind: .bolus, units: 4, timestamp: now.addingTimeInterval(-240).rounded, insulinName: "NovoRapid", deviceName: "NovoPen 6")
+            let wire = ["doses": [["id": JSON.string(pen.id), "t": .int(Int64(pen.timestamp.timeIntervalSince1970)), "payload": try JSON(encoding: pen)]]]
+            _ = try await client.decode(Stored.self, .post, "/v1/doses", token: token, json: wire)
+            let listed = try await client.tool(token: token, "get_doses", [:])
+            #expect(listed.contains("superseded by its pen Dose") && listed.contains("— pen") && listed.contains("Counted totals: bolus 4 u"))
+            #expect(try await client.tool(token: token, "delete_dose", ["id": .string(pen.id)]).hasPrefix("Only manual Doses"))
+
+            _ = try await client.tool(token: token, "delete_dose", ["id": .string(id)])
+            #expect(try await client.syncAll(token: token).first { $0.id == id }?.deleted == true)
+            #expect(!(try await client.tool(token: token, "get_doses", [:]).contains("manual")))
+        }
+    }
+
+    @Test func summaryAndStateUseTheSyncedSettings() async throws {
+        let token = try await createAccount()
+        let now = Date()
+        try await withServer { client in
+            let readings = (0..<60).map { ["t": now.timeIntervalSince1970.rounded() - Double(59 - $0) * 60, "v": 8.0, "trend": 3] }
+            _ = try await client.decode(Stored.self, .post, "/v1/readings", token: token, json: ["readings": readings])
+            let therapy = try JSON(encoding: TherapySettings(insulinSensitivity: 2.5, carbRatio: 10))
+            _ = try await client.sync(token: token, changes: [Change(kind: "therapy", id: "default", updatedAt: Timestamps.format(now), payload: therapy)])
+            _ = try await client.tool(token: token, "log_dose", ["kind": .string("bolus"), "units": .int(3), "time": .string(LocalClock(timeZone: .gmt).iso(now.addingTimeInterval(-1800)))])
+
+            let summary = try await client.tool(token: token, "summary", ["hours": .int(4)])
+            #expect(summary.hasPrefix("# Sugarbar snapshot, last 4h"))
+            #expect(summary.contains("Glucose 8.0") && summary.contains("bolus 3 u") && summary.contains("carb ratio 1 u per 10 g"))
+            #expect(summary.contains("Insulin on Board"))
+
+            let state = try await client.tool(token: token, "get_state_at", [:])
+            #expect(state.contains("Forecast from the") && state.contains("insulin sensitivity 1 u lowers 2.5 mmol/L"))
+        }
+    }
+
+    private func syncedMeal(_ client: some TestClientProtocol, token: String, id: String) async throws -> Meal? {
+        guard let record = try await client.syncAll(token: token).first(where: { $0.kind == "meal" && $0.id == id }), !record.deleted else { return nil }
+        return try JSONDecoder().decode(Meal.self, from: JSONEncoder().encode(record.payload))
+    }
+}
+
+private struct RPCReply {
+    let result: [String: JSON]?
+    let error: Int64?
+}
+
+private extension TestClientProtocol {
+    func mcp(token: String?, _ method: String) async throws -> TestResponse {
+        try await mcp(token: token, body: #"{"jsonrpc":"2.0","id":1,"method":"\#(method)"}"#)
+    }
+
+    func mcp(token: String?, body: String) async throws -> TestResponse {
+        var headers: HTTPFields = [.contentType: "application/json", .accept: "application/json, text/event-stream"]
+        if let token { headers[.authorization] = "Bearer \(token)" }
+        return try await execute(uri: "/mcp", method: .post, headers: headers, body: ByteBuffer(string: body))
+    }
+
+    func rpc(token: String, _ method: String, _ params: [String: JSON] = [:]) async throws -> RPCReply {
+        let message = JSON.object(["jsonrpc": .string("2.0"), "id": .int(7), "method": .string(method), "params": .object(params)])
+        let response = try await mcp(token: token, body: String(decoding: try JSONEncoder().encode(message), as: UTF8.self))
+        guard response.status == .ok else { throw UnexpectedStatus(status: response.status, body: String(buffer: response.body)) }
+        let reply = try JSONDecoder().decode(JSON.self, from: response.body).objectValue ?? [:]
+        #expect(reply["id"] == .int(7))
+        if case .int(let code)? = reply["error"]?.objectValue?["code"] { return RPCReply(result: nil, error: code) }
+        return RPCReply(result: reply["result"]?.objectValue, error: nil)
+    }
+
+    /// The text a tool returns; a tool error's message is returned the same way.
+    func tool(token: String, _ name: String, _ arguments: [String: JSON]) async throws -> String {
+        let reply = try await rpc(token: token, "tools/call", ["name": .string(name), "arguments": .object(arguments)])
+        guard case .array(let content)? = reply.result?["content"], let text = content.first?.objectValue?["text"]?.stringValue else {
+            throw UnexpectedStatus(status: .ok, body: "no text from \(name)")
+        }
+        return text
+    }
+}
+
+private extension Date {
+    var rounded: Date { Date(timeIntervalSince1970: timeIntervalSince1970.rounded()) }
+}

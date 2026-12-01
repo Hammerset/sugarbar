@@ -1,3 +1,4 @@
+#if canImport(Security)
 import Foundation
 
 /// The app no longer calls the Claude API, so a key saved by an earlier version should not stay in the Keychain.
@@ -11,3 +12,4 @@ public func removeStoredClaudeAPIKey(
         logDiagnostic("removeClaudeAPIKey", error)
     }
 }
+#endif

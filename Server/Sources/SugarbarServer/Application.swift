@@ -57,6 +57,11 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     authenticated.post("doses") { request, context in try await Doses.upload(request: request, context: context, db: db) }
     authenticated.get("doses") { request, context in try await Doses.list(request: request, context: context, db: db) }
 
+    let mcp = router.group("mcp").add(middleware: MCPGuardMiddleware()).add(middleware: AuthMiddleware(db: db))
+    mcp.post { request, context in try await MCPTransport.post(request: request, context: context, db: db) }
+    mcp.get { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
+    mcp.delete { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
+
     var services: [any Service] = [db]
     if configuration.glooko.credentialsFile != nil {
         services.append(GlookoBridge(db: db, configuration: configuration.glooko, http: makeGlookoHTTPClient(), logger: logger))

@@ -2,7 +2,7 @@
 
 A small sync server for sugarbar: every device keeps working from its own files and syncs Meals, manual Doses and settings, Readings and Glooko Doses through this server into Postgres. The wire contract (v1) and the decisions behind it are in [issue #47](https://github.com/Hammerset/sugarbar/issues/47).
 
-It is a self-contained Swift package (Hummingbird 2 + PostgresNIO) that runs on macOS and Linux, shipped as a container so it runs the same locally, on Fly.io or on Google Cloud Run. Payloads are opaque JSON to the server; it does not depend on `SugarbarCore`.
+It is a Swift package (Hummingbird 2 + PostgresNIO) that runs on macOS and Linux, shipped as a container so it runs the same locally, on Fly.io or on Google Cloud Run. Sync payloads are opaque JSON to the sync routes. The [MCP endpoint](#claude-mcp) depends on `SugarbarCore` from the app package (`..`), so Insulin on Board, the Forecast, the learned settings and the snapshot are computed by the apps' own code; the parts of `SugarbarCore` that need Apple frameworks (Keychain, CryptoKit, ImageIO, the sync engine) are left out on Linux. Because of that the image builds from the repository root (`docker-compose.yml` sets the context to `..`, and `Dockerfile.dockerignore` sends only the two packages).
 
 ## Run locally
 
@@ -37,6 +37,7 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 | `PORT` | `8080` | |
 | `HOST` | `0.0.0.0` | |
 | `LOG_LEVEL` | `info` | |
+| `TZ` | `Europe/Oslo` in compose, UTC otherwise | Time zone the MCP tools show times in when the apps have not set one for the Glooko bridge. |
 | `GLOOKO_CREDENTIALS_FILE` | `/var/lib/sugarbar/glooko-credentials.json` in the image, unset otherwise | Where `set-glooko` keeps Glooko logins. Without it the Glooko bridge does not run. |
 | `GLOOKO_SIGN_IN_URL` | `https://my.glooko.com/users/sign_in?locale=en-GB` | Only for pointing the bridge at a fake Glooko in tests. |
 
@@ -93,6 +94,59 @@ These are ordinary `/v1/sync` records, an additive extension of the v1 contract 
 `echoes` lists every version of a manual Dose the server wrote to Glooko (kind, epoch seconds, units). Glooko's graph returns those entries without an id, so the apps use the list to drop them from their Glooko Doses; otherwise a manual Dose would count twice once its pen dose arrives. The server writes its records with an `updatedAt` at least a millisecond after the stored copy, so they always land.
 
 Run one server instance per database while the bridge is on: it assumes it is the only writer to `glooko_links`.
+
+## Claude (MCP)
+
+`POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude Desktop or Claude Code can read everything the apps sync and log Meals and manual Doses. It speaks Streamable HTTP (protocol versions 2025-11-25, 2025-06-18 and 2025-03-26) without the optional SSE stream: one JSON-RPC message per POST, answered with one JSON response; notifications get `202`; `GET` and `DELETE` get `405`; there are no sessions. It takes the same account token as the apps (`Authorization: Bearer …`); a missing or wrong token gets `401` with `WWW-Authenticate: Bearer`. Requests carrying an `Origin` header (browsers) get `403`.
+
+Tools (times are shown in the time zone the apps set for the Glooko bridge, else the server's; every tool takes `time_zone` to override, and ranges take `from`/`to` in ISO 8601 with or without offset, or `hours`):
+
+| Tool | |
+|---|---|
+| `summary` | The app's "Copy for Claude" snapshot over 4 h–90 d: glucose now with trend, glucose in view, every Dose and Meal, IOB/COB, Forecast, Therapy Settings and learned suggestions not accepted. Start here for dose estimation. |
+| `get_glucose` | Readings in a range: mean/lowest/highest/time in range, then slot means (5/15/60 min by default, or every Reading). |
+| `get_doses` | Doses in a range with source (`pen`, `glooko app`, `manual` with id and Glooko state); manual Doses superseded by their pen Dose are shown but not counted. |
+| `get_meals` | Meals in a range: id, carbs, fat, protein, kcal, absorption, note, eaten/planned with plan, Glooko state. |
+| `get_state_at` | At a moment (default now): glucose, IOB, COB, the Forecast as it would have been made then, and the Therapy Settings version in effect. |
+| `get_learned_therapy` | Learned insulin sensitivity and carb ratio (by time of day), suggestions not accepted, the Forecast calibration proposal waiting in the app, every Therapy Settings version and the change log. The calibration replays 90 days (about a second). |
+| `log_meal`, `edit_meal`, `delete_meal` | Write `meal` records. |
+| `log_dose`, `delete_dose` | Write `manualDose` records (bolus or basal). Pen Doses cannot be deleted. |
+
+The write tools store the same `/v1/sync` records the apps write (payloads encoded by `SugarbarCore`'s `Meal` and `InsulinDose.manual`), with a server `updatedAt` so they always land. Both apps pick them up on their next sync, and the Glooko bridge sends them to Glooko and removes a manual bolus there once its pen dose arrives, exactly as for an entry made in the app. `log_meal` and `log_dose` refuse an entry with the same carbs, or the same kind and units, within 10 minutes of an existing one unless `allow_duplicate` is set, so a retried call cannot double insulin or carbs. Nothing here changes Therapy Settings or approves a calibration proposal; that stays in the app.
+
+### Connect Claude Code
+
+```sh
+claude mcp add --scope user --transport http sugarbar http://localhost:8090/mcp --header "Authorization: Bearer $SUGARBAR_TOKEN"
+```
+
+`--scope user` makes it available in every project; the token ends up in `~/.claude.json`. Check with `claude mcp list` or `/mcp` in a session.
+
+### Connect Claude Desktop
+
+Claude Desktop's own connectors (Settings → Connectors) need a public HTTPS URL, so for the local server use the `mcp-remote` stdio bridge (needs Node.js). In `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "sugarbar": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://localhost:8090/mcp", "--allow-http", "--header", "Authorization:${SUGARBAR_AUTH}"],
+      "env": { "SUGARBAR_AUTH": "Bearer sb_…" }
+    }
+  }
+}
+```
+
+The header goes through `env` because Claude Desktop splits arguments that contain spaces. Restart Claude Desktop afterwards. If the token is wrong, `mcp-remote` sees the `401` and tries to start an OAuth sign-in, which fails: fix the token rather than following it.
+
+### Before hosting it
+
+The endpoint is shaped for remote use (stateless, bearer-authenticated, `WWW-Authenticate` on `401`), but on the public internet it would still need:
+
+- HTTPS in front (Fly.io and Cloud Run give it).
+- OAuth 2.1 as in the MCP authorization spec, so claude.ai/Claude Desktop connectors can sign in without a pasted token: Protected Resource Metadata at `/.well-known/oauth-protected-resource` (RFC 9728) named from the `WWW-Authenticate` `resource_metadata` parameter, an authorization server (or a hosted one), client registration, and checking each token's audience. Static account tokens can stay for the apps and Claude Code.
+- An `Origin` allow-list instead of refusing every browser, if a web client should ever call it, and rate limiting.
 
 ## Back up and restore
 

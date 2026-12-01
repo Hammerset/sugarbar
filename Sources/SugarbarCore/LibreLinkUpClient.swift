@@ -1,4 +1,8 @@
+#if canImport(CryptoKit)
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public let defaultLLUVersion = "4.16.0"
 public let defaultLLURegion = "eu"
@@ -140,3 +144,4 @@ public actor LibreLinkUpClient {
         return request
     }
 }
+#endif

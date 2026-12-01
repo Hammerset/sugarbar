@@ -1,0 +1,9 @@
+*
+!Package.swift
+!Sources/SugarbarCore
+!Sources/SugarbarUI
+!Tests/SugarbarCoreTests
+!Server/Package.swift
+!Server/Package.resolved
+!Server/Sources
+!Server/Tests

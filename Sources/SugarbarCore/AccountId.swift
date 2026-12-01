@@ -1,3 +1,4 @@
+#if canImport(CryptoKit)
 import CryptoKit
 import Foundation
 
@@ -6,3 +7,4 @@ public func accountIdHeader(forUserId userId: String) -> String {
         .map { String(format: "%02x", $0) }
         .joined()
 }
+#endif

@@ -1,3 +1,4 @@
+#if canImport(Security)
 import Foundation
 import Security
 
@@ -96,3 +97,4 @@ public final class KeychainStore: CredentialStore, @unchecked Sendable {
         }
     }
 }
+#endif

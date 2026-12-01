@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 public struct SyncConfiguration: Equatable, Sendable {
     public let serverURL: URL
