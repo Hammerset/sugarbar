@@ -86,19 +86,21 @@ public final class SyncEngine {
     }
 
     /// Asks the Sync Server to send to Glooko or stop, through a synced `glookoSettings` record.
-    /// The time zone lets the server write Glooko's local wall-clock times.
-    public func setGlookoSending(_ enabled: Bool, timeZone: TimeZone = .current) {
+    /// The time zone lets the server write Glooko's local wall-clock times. It stays the one this
+    /// device already reads Glooko in, so switching while travelling does not move every Dose.
+    public func setGlookoSending(_ enabled: Bool, timeZone: TimeZone? = nil) {
         guard let configuration = configuration() else { return }
         prepareState(for: configuration)
         guard var state else { return }
         var info = state.glooko ?? GlookoBridgeInfo()
-        let settings = GlookoBridgeSettings(enabled: enabled, timeZone: timeZone.identifier)
+        let settings = GlookoBridgeSettings(enabled: enabled, timeZone: (timeZone ?? history.glookoTimeZone()).identifier)
         let stamp = max(SyncStamp(date: now()), (info.settingsUpdatedAt ?? 0) + 1)
         info.settings = settings
         info.settingsUpdatedAt = stamp
         state.glooko = info
         state.enqueue(SyncChange(kind: GlookoBridgeInfo.settingsKind, id: SyncKind.settingsRecordId, updatedAt: stamp, deleted: false, payload: try? JSONValue(encoding: settings)))
         self.state = state
+        shareGlookoZone()
         save()
     }
 
@@ -144,6 +146,13 @@ public final class SyncEngine {
             state = SyncState(serverURL: url)
             save()
         }
+        shareGlookoZone()
+    }
+
+    /// The Glooko read runs apart from sync and has only the History store to learn the bridge's zone from.
+    private func shareGlookoZone() {
+        let zone = state?.glooko?.settings?.timeZone
+        if history.glookoZones().bridge != zone { history.updateGlookoZones { $0.bridge = zone } }
     }
 
     private func save() {
@@ -329,6 +338,7 @@ public final class SyncEngine {
         }
         guard info != before else { return SyncAppliedChanges() }
         state?.glooko = info
+        shareGlookoZone()
         var applied = SyncAppliedChanges(glooko: true)
         if info.echoes != before.echoes, info.echoes != history.glookoEchoes() {
             history.setGlookoEchoes(info.echoes)

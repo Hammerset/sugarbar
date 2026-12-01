@@ -13,8 +13,15 @@ public struct GlookoEcho: Codable, Hashable, Sendable {
         self.units = units
     }
 
-    func matches(_ dose: InsulinDose) -> Bool {
-        dose.kind == kind && abs(dose.units - units) < 0.01 && abs(dose.timestamp.timeIntervalSince1970 - Double(t)) <= 60
+    func matches(_ dose: InsulinDose, timeZone: TimeZone? = nil) -> Bool {
+        guard dose.kind == kind, abs(dose.units - units) < 0.01 else { return false }
+        let written = Date(timeIntervalSince1970: Double(t))
+        let gap = dose.timestamp.timeIntervalSince(written)
+        if abs(gap) <= 60 { return true }
+        // Written in the hour DST repeats, it reads back from Glooko as the other pass of the same clock time.
+        guard let timeZone else { return false }
+        let shift = timeZone.secondsFromGMT(for: dose.timestamp) - timeZone.secondsFromGMT(for: written)
+        return shift != 0 && abs(gap + Double(shift)) <= 60
     }
 }
 

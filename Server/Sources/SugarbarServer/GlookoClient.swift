@@ -2,6 +2,7 @@ import AsyncHTTPClient
 import Foundation
 import NIOCore
 import NIOHTTP1
+import SugarbarCore
 
 public let glookoSignInURL = URL(string: "https://my.glooko.com/users/sign_in?locale=en-GB")!
 
@@ -187,7 +188,7 @@ actor GlookoClient {
         cookies = [:]
         let loginPage = try await send(url: signInURL, method: .GET, headers: pageHeaders())
         guard (200...299).contains(loginPage.status) else { throw Self.error(for: loginPage.status) }
-        guard let token = firstCapture(#"name="csrf-token" content="([^"]+)""#, in: String(decoding: loginPage.body, as: UTF8.self)) else {
+        guard let token = parseCSRFToken(fromLoginPage: String(decoding: loginPage.body, as: UTF8.self)) else {
             throw GlookoError.unexpected("no sign-in form")
         }
         var headers = pageHeaders()
@@ -200,14 +201,11 @@ actor GlookoClient {
             ("commit", "Log In"),
         ])
         let dashboard = try await send(url: loginPage.url, method: .POST, headers: headers, body: Data(form.utf8))
-        let html = String(decoding: dashboard.body, as: UTF8.self)
         guard (200...299).contains(dashboard.status),
-              let patientId = firstCapture(#"window\.patient\s*=\s*"([^"]+)""#, in: html),
-              let apiString = firstCapture(#"apiUrl:\s*'([^']+)'"#, in: html),
-              let apiBase = URL(string: apiString),
+              let page = parseDashboard(String(decoding: dashboard.body, as: UTF8.self)),
               let origin = Self.origin(of: dashboard.url)
         else { throw GlookoError.signInFailed }
-        let session = Session(patientId: patientId, apiBase: apiBase, origin: origin)
+        let session = Session(patientId: page.patientId, apiBase: page.apiBase, origin: origin)
         self.session = session
         return session
     }
@@ -317,63 +315,5 @@ actor GlookoClient {
     private static func origin(of url: URL) -> String? {
         guard let scheme = url.scheme, let host = url.host() else { return nil }
         return url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
-    }
-}
-
-func formURLEncoded(_ fields: [(String, String)]) -> String {
-    var allowed = CharacterSet.alphanumerics
-    allowed.insert(charactersIn: "-._*")
-    let encode = { (text: String) in
-        text.addingPercentEncoding(withAllowedCharacters: allowed)!.replacingOccurrences(of: "%20", with: "+")
-    }
-    return fields.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&")
-}
-
-private func firstCapture(_ pattern: String, in text: String) -> String? {
-    guard let regex = try? NSRegularExpression(pattern: pattern),
-          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-          let range = Range(match.range(at: 1), in: text)
-    else { return nil }
-    return String(text[range])
-}
-
-/// Glooko's timestamps are the patient's wall-clock time with a literal "Z". The offset is the one
-/// in force at that moment, so entries either side of a DST change keep their own local time.
-struct GlookoWallClock: Sendable {
-    let timeZone: TimeZone
-
-    private var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        return calendar
-    }
-
-    private static var utc: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }
-
-    func format(_ date: Date) -> String {
-        let milliseconds = (date.timeIntervalSince1970 * 1000).rounded()
-        let whole = Date(timeIntervalSince1970: (milliseconds / 1000).rounded(.down))
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: whole)
-        return String(
-            format: "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
-            parts.year!, parts.month!, parts.day!, parts.hour!, parts.minute!, parts.second!,
-            Int(milliseconds - whole.timeIntervalSince1970 * 1000)
-        )
-    }
-
-    func parse(_ text: String) -> Date? {
-        guard let wallClock = Timestamps.parse(text) else { return nil }
-        var parts = Self.utc.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: wallClock)
-        parts.timeZone = timeZone
-        return calendar.date(from: parts)
-    }
-
-    func clockTime(_ date: Date) -> String {
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        return String(format: "%02d:%02d", parts.hour!, parts.minute!)
     }
 }

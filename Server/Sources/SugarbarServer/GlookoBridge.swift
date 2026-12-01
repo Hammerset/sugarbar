@@ -3,6 +3,7 @@ import Foundation
 import Logging
 import PostgresNIO
 import ServiceLifecycle
+import SugarbarCore
 
 public struct GlookoBridgeConfiguration: Sendable {
     public var credentialsFile: String?
