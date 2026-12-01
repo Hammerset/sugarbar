@@ -19,7 +19,7 @@ public struct GlookoEcho: Codable, Hashable, Sendable {
 }
 
 public enum GlookoItemState: String, Codable, Sendable {
-    case sent, waiting, failed, removed, deleted, imported
+    case sent, waiting, failed, removed, deleted, imported, skipped
 }
 
 /// What the Sync Server reports for one Meal or manual Dose it sends to Glooko.
@@ -101,6 +101,7 @@ public func glookoItemLabel(_ status: GlookoItemStatus?, isSending: Bool) -> Glo
     case .failed: GlookoItemLabel(text: "Not in Glooko", detail: status?.message, isProblem: true)
     case .removed: GlookoItemLabel(text: "Removed from Glooko", detail: status?.message, isProblem: false)
     case .deleted: nil
+    case .skipped: GlookoItemLabel(text: "Not sent to Glooko", detail: status?.message, isProblem: false)
     case .waiting: GlookoItemLabel(text: "Waiting for Glooko", detail: status?.message, isProblem: false)
     case nil: isSending ? GlookoItemLabel(text: "Waiting for Glooko", detail: nil, isProblem: false) : nil
     }

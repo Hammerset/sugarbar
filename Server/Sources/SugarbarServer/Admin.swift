@@ -113,10 +113,13 @@ public enum AdminCommand {
         case .setGlooko(let name, let email, let password):
             let accountId = try await Self.accountId(name, db: db, logger: logger)
             try Self.credentialsFile(configuration).set(account: name, credentials: GlookoCredentials(email: email, password: password))
-            try await db.query(
-                "UPDATE glooko_state SET paused_reason = NULL, paused_settings_at = NULL, retry_at = NULL, failures = 0 WHERE account_id = \(accountId)",
-                logger: logger
-            )
+            try await db.withTransaction(logger: logger) { connection in
+                try await GlookoBridge.waitForLock(accountId: accountId, on: connection, logger: logger)
+                try await connection.query(
+                    "UPDATE glooko_state SET paused_reason = NULL, paused_settings_at = NULL, retry_at = NULL, failures = 0 WHERE account_id = \(accountId)",
+                    logger: logger
+                )
+            }
             return "stored the Glooko login for \(name); turn on Send to Glooko in the app to start"
         case .removeGlooko(let name):
             try Self.credentialsFile(configuration).set(account: name, credentials: nil)
@@ -124,7 +127,8 @@ public enum AdminCommand {
         case .resendGlooko(let name, let ids):
             let accountId = try await Self.accountId(name, db: db, logger: logger)
             let lines = try await db.withTransaction(logger: logger) { connection in
-                try await GlookoBridge.resend(accountId: accountId, sourceIds: ids, on: connection, logger: logger)
+                try await GlookoBridge.waitForLock(accountId: accountId, on: connection, logger: logger)
+                return try await GlookoBridge.resend(accountId: accountId, sourceIds: ids, on: connection, logger: logger)
             }
             return (lines + ["the bridge sends them on its next tick"]).joined(separator: "\n")
         case .setOwnerPassword(let name, let password):

@@ -18,6 +18,8 @@ struct BridgeAccount {
     let token: String
     /// Starts a new bridge, as after a server restart: nothing it kept in memory survives.
     let restart: @Sendable () -> Void
+    /// One more bridge on the same database, as a second server instance would run.
+    let secondInstance: @Sendable () -> GlookoBridge
 }
 
 let oslo = GlookoWallClock(timeZone: TimeZone(identifier: "Europe/Oslo")!)
@@ -50,7 +52,7 @@ func withBridge(
             let makeBridge: @Sendable () -> GlookoBridge = { GlookoBridge(db: db, configuration: configuration, http: http, logger: testLogger, now: { clock.now }) }
             let bridge = Mutex(makeBridge())
             let id = accountId
-            let account = BridgeAccount(id: accountId, name: name, token: token, restart: { bridge.withLock { $0 = makeBridge() } })
+            let account = BridgeAccount(id: accountId, name: name, token: token, restart: { bridge.withLock { $0 = makeBridge() } }, secondInstance: makeBridge)
             do {
                 let run: @Sendable () async throws -> Void = {
                     try await bridge.withLock { $0 }.tick(onlyAccount: id)
@@ -346,6 +348,141 @@ extension TestClientProtocol {
             #expect(live.first?["timestamp"] == .string(oslo.format(olderAt)))
             #expect(live.first?["insulinType"] == .string("basal"))
             #expect(try await client.status("manualDose", "manual-\(older.uuidString)", token: account.token)?["state"] == .string("sent"))
+        }
+    }
+
+    @Test func twoInstancesNeverWorkOnOneAccountAtOnce() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            let other = account.secondInstance()
+            for _ in 0..<5 {
+                _ = try await client.sync(token: account.token, changes: (0..<4).map { _ in
+                    meal(UUID(), carbs: 10, summary: "Snack", at: clock.now, updated: clock.now)
+                })
+                async let first: Void = run()
+                async let second: Void = other.tick(onlyAccount: account.id)
+                _ = try await (first, second)
+            }
+            try await run()
+            #expect(await fake.puts == 20)
+            #expect(await fake.liveFoods.count == 20)
+        }
+    }
+
+    @Test func anImportedMealKeepsItsSugarbarFieldsThroughItsEchoAndAGlookoEdit() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            let eaten = oslo.format(clock.now.addingTimeInterval(-900))
+            await fake.addAppFood(guid: "APP-FOOD-2", timestamp: eaten, name: "Banana", carbs: 40)
+            try await run()
+            let imported = try #require(try await client.syncAll(token: account.token).last { $0.kind == "meal" })
+            guard case .object(var fields)? = imported.payload else { Issue.record("no payload"); return }
+
+            clock.advance(60)
+            fields["carbsGrams"] = .double(45)
+            fields["carbAbsorption"] = .string("slow")
+            fields["fatGrams"] = .double(20)
+            _ = try await client.sync(token: account.token, changes: [
+                Change(id: imported.id, updatedAt: Timestamps.format(clock.now), payload: .object(fields)),
+            ])
+            let edited = try #require(try await client.record("meal", imported.id, token: account.token))
+            try await run()
+            clock.advance(60)
+            try await run()
+            #expect(await fake.foods["APP-FOOD-2"]?["carbs"]?.doubleValue == 45)
+            #expect(try await client.record("meal", imported.id, token: account.token) == edited)
+
+            await fake.addAppFood(guid: "APP-FOOD-2", timestamp: eaten, name: "Banana", carbs: 50)
+            clock.advance(60)
+            try await run()
+            guard case .object(let merged)? = try await client.record("meal", imported.id, token: account.token)?.payload else {
+                Issue.record("meal lost"); return
+            }
+            #expect(merged["carbsGrams"]?.doubleValue == 50)
+            #expect(merged["carbAbsorption"] == .string("slow"))
+            #expect(merged["fatGrams"]?.doubleValue == 20)
+            #expect(merged["timestamp"]?.doubleValue == fields["timestamp"]?.doubleValue)
+            #expect(await fake.puts == 1)
+        }
+    }
+
+    @Test func aDoseTypedIntoGlookoRemovesTheManualDoseButTheBridgesOwnEntriesNeverDo() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            let first = UUID(), second = UUID()
+            let taken = clock.now.addingTimeInterval(-1800)
+            _ = try await client.sync(token: account.token, changes: [
+                manualDose(first, kind: "basal", units: 4, at: taken, updated: clock.now),
+                manualDose(second, kind: "basal", units: 4, at: taken.addingTimeInterval(600), updated: clock.now),
+            ])
+            try await run()
+            clock.advance(60)
+            try await run()
+            #expect(await fake.liveInsulins.count == 2)
+
+            await fake.addAppInsulin(guid: "APP-INSULIN-1", kind: "basal", timestamp: oslo.format(taken.addingTimeInterval(30)), units: 4)
+            for _ in 0..<2 {
+                clock.advance(60)
+                try await run()
+                let live = Set(await fake.liveInsulins.compactMap { $0["guid"]?.stringValue })
+                #expect(live == ["APP-INSULIN-1", GlookoItems.guid(for: "manualDose", id: "manual-\(second.uuidString)")])
+            }
+            let removed = try await client.status("manualDose", "manual-\(first.uuidString)", token: account.token)
+            #expect(removed?["state"] == .string("removed"))
+            #expect(removed?["message"]?.stringValue?.contains("Dose of 4 U") == true)
+            #expect(try await client.status("manualDose", "manual-\(second.uuidString)", token: account.token)?["state"] == .string("sent"))
+        }
+    }
+
+    @Test func aManualDoseWhosePenDoseIsAlreadyInGlookoIsNeverSent() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            let entry = UUID()
+            await fake.configure { $0.penDoses = [("bolus", oslo.format(clock.now.addingTimeInterval(-300)), 6)] }
+            _ = try await client.sync(token: account.token, changes: [
+                manualDose(entry, kind: "bolus", units: 6, at: clock.now.addingTimeInterval(-240), updated: clock.now),
+            ])
+            try await run()
+            #expect(await fake.puts == 0)
+            #expect(try await client.status("manualDose", "manual-\(entry.uuidString)", token: account.token)?["state"] == .string("removed"))
+        }
+    }
+
+    @Test func whatIsLoggedWhileSendingIsOffIsNotSentWhenItIsTurnedOn() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            let sent = UUID(), whileOff = UUID()
+            _ = try await client.sync(token: account.token, changes: [meal(sent, carbs: 20, summary: "Yoghurt", at: clock.now, updated: clock.now)])
+            try await run()
+            clock.advance(60)
+            _ = try await client.sync(token: account.token, changes: [settings(enabled: false, at: clock.now)])
+            try await run()
+
+            clock.advance(60)
+            _ = try await client.sync(token: account.token, changes: [
+                meal(sent, carbs: 25, summary: "Yoghurt", at: clock.now, updated: clock.now),
+                meal(whileOff, carbs: 30, summary: "Toast", at: clock.now, updated: clock.now),
+            ])
+            clock.advance(60)
+            _ = try await client.sync(token: account.token, changes: [settings(enabled: true, at: clock.now)])
+            try await run()
+            clock.advance(60)
+            _ = try await client.sync(token: account.token, changes: [meal(whileOff, carbs: 35, summary: "Toast", at: clock.now, updated: clock.now)])
+            try await run()
+            let foods = await fake.liveFoods
+            #expect(foods.count == 1)
+            #expect(foods.first?["carbs"]?.doubleValue == 25)
+            #expect(try await client.status("meal", whileOff.uuidString, token: account.token)?["state"] == .string("skipped"))
+
+            _ = try await AdminCommand.resendGlooko(account: account.name, ids: [whileOff.uuidString])
+                .run(ServerConfiguration(databaseURL: testDatabaseURL), logger: testLogger)
+            try await run()
+            #expect(await fake.liveFoods.count == 2)
         }
     }
 

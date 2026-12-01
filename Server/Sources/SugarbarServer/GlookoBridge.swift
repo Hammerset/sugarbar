@@ -20,8 +20,8 @@ public struct GlookoBridgeConfiguration: Sendable {
 }
 
 /// The single writer to Glooko. It follows the `records` sequence, pushes eaten Meals and manual
-/// Doses, removes a pushed manual Dose once its pen dose is in Glooko, and imports carbs entered
-/// in the Glooko app as Meals. Every Sugarbar record maps to one Glooko entry through `glooko_links`,
+/// Doses, removes a pushed manual Dose once the same Dose is in Glooko from the pen or the Glooko
+/// app, and imports carbs entered in the Glooko app as Meals. Every Sugarbar record maps to one Glooko entry through `glooko_links`,
 /// whose row (and Glooko guid) exists before the first write, so a retry can only overwrite it.
 actor GlookoBridge: Service {
     static let settingsKind = "glookoSettings"
@@ -30,6 +30,8 @@ actor GlookoBridge: Service {
     static let matchTolerance: TimeInterval = 20 * 60
     static let removalLookback: TimeInterval = 3 * 86400
     static let signInRetry: TimeInterval = 30 * 60
+    static let echoTolerance: TimeInterval = 60
+    static let lock: Int32 = 3
 
     private let db: PostgresClient
     private let logger: Logger
@@ -70,6 +72,7 @@ actor GlookoBridge: Service {
         let enabled: Bool
         let timeZone: TimeZone
         let settingsUpdatedAt: Date?
+        let settingsSeq: Int64?
         var state: State?
     }
 
@@ -83,6 +86,9 @@ actor GlookoBridge: Service {
         var retryAt: Date?
         var failures: Int
         var summaryFingerprint: String?
+
+        /// Whether the last cycle found Send to Glooko off.
+        var wasOff: Bool { summaryFingerprint == GlookoItems.fingerprint(["state": .string("off")]) }
     }
 
     struct Settings: Decodable {
@@ -91,38 +97,75 @@ actor GlookoBridge: Service {
     }
 
     func tick(onlyAccount: Int64? = nil) async throws {
-        for var account in try await accounts() where onlyAccount == nil || account.id == onlyAccount {
-            guard account.enabled || account.state != nil else { continue }
-            if account.state == nil { account.state = try await createState(for: account) }
-            try await process(&account)
-        }
-    }
-
-    private func accounts() async throws -> [Account] {
-        let rows = try await db.query(
+        var ids: [Int64] = []
+        for try await id in try await db.query(
             """
-            SELECT a.id, a.name, r.payload::text, r.updated_at, s.account_id IS NOT NULL
-            FROM accounts a
-            LEFT JOIN records r ON r.account_id = a.id AND r.kind = \(Self.settingsKind) AND r.id = 'default' AND NOT r.deleted
-            LEFT JOIN glooko_state s ON s.account_id = a.id
-            WHERE r.account_id IS NOT NULL OR s.account_id IS NOT NULL
+            SELECT a.id FROM accounts a
+            WHERE EXISTS (SELECT 1 FROM glooko_state s WHERE s.account_id = a.id)
+                OR EXISTS (SELECT 1 FROM records r WHERE r.account_id = a.id AND r.kind = \(Self.settingsKind) AND r.id = 'default' AND NOT r.deleted)
             ORDER BY a.id
             """,
             logger: logger
+        ).decode(Int64.self) where onlyAccount == nil || id == onlyAccount {
+            ids.append(id)
+        }
+        for id in ids {
+            // The lock lives as long as this transaction, so it is released even if the instance dies mid-cycle.
+            try await db.withTransaction(logger: logger) { connection in
+                guard try await Self.tryLock(accountId: id, on: connection, logger: self.logger),
+                      var account = try await self.account(id),
+                      account.enabled || account.state != nil
+                else { return }
+                if account.state == nil { account.state = try await self.createState(for: account) }
+                try await self.process(&account)
+            }
+        }
+    }
+
+    /// One cycle per account at a time, across instances and overlapping ticks: whoever holds this
+    /// may read and write the account's `glooko_state` and `glooko_links`.
+    static func tryLock(accountId: Int64, on connection: PostgresConnection, logger: Logger) async throws -> Bool {
+        for try await taken in try await connection.query(
+            "SELECT pg_try_advisory_xact_lock(\(lock), \(Int32(truncatingIfNeeded: accountId)))", logger: logger
+        ).decode(Bool.self) {
+            return taken
+        }
+        return false
+    }
+
+    /// For admin commands: waits for a running cycle to end and keeps the bridge off the account until the transaction ends.
+    static func waitForLock(accountId: Int64, on connection: PostgresConnection, logger: Logger) async throws {
+        try await connection.query("SET LOCAL lock_timeout = '120s'", logger: logger)
+        do {
+            try await connection.query("SELECT pg_advisory_xact_lock(\(lock), \(Int32(truncatingIfNeeded: accountId)))", logger: logger)
+        } catch {
+            throw ConfigurationError.invalid("the Glooko bridge is busy with this account; try again in a minute")
+        }
+    }
+
+    private func account(_ id: Int64) async throws -> Account? {
+        let rows = try await db.query(
+            """
+            SELECT a.name, r.payload::text, r.updated_at, r.seq
+            FROM accounts a
+            LEFT JOIN records r ON r.account_id = a.id AND r.kind = \(Self.settingsKind) AND r.id = 'default' AND NOT r.deleted
+            WHERE a.id = \(id)
+            """,
+            logger: logger
         )
-        var accounts: [Account] = []
-        for try await (id, name, payload, updatedAt, hasState) in rows.decode((Int64, String, String?, Date?, Bool).self) {
+        for try await (name, payload, updatedAt, seq) in rows.decode((String, String?, Date?, Int64?).self) {
             let settings = payload.flatMap { try? JSONDecoder().decode(Settings.self, from: Data($0.utf8)) }
-            accounts.append(Account(
+            return Account(
                 id: id,
                 name: name,
                 enabled: settings?.enabled ?? false,
                 timeZone: settings?.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current,
                 settingsUpdatedAt: updatedAt,
-                state: hasState ? try await loadState(id) : nil
-            ))
+                settingsSeq: seq,
+                state: try await loadState(id)
+            )
         }
-        return accounts
+        return nil
     }
 
     /// From the first time it is switched on, the bridge sends what changes from then on, and
@@ -185,7 +228,7 @@ actor GlookoBridge: Service {
             state.failures = 0
             state.retryAt = nil
         }
-        try await followRecords(account.id, &state, wallClock: wallClock)
+        try await followRecords(account, &state, wallClock: wallClock)
 
         guard account.enabled else {
             return try await finish(account.id, &state, summary: ("off", nil))
@@ -207,10 +250,13 @@ actor GlookoBridge: Service {
         let client = client(for: account.id, credentials: credentials)
         var summary: (String, String?) = ("ok", nil)
         do {
-            try await push(account.id, client: client, wallClock: wallClock)
-            if lastRead[account.id].map({ now().timeIntervalSince($0) >= configuration.readInterval }) ?? true {
+            let readDue = lastRead[account.id].map { now().timeIntervalSince($0) >= configuration.readInterval } ?? true
+            // A manual Dose is checked against Glooko before its first write, so one already there is never doubled.
+            if try await hasUnsentManualDose(account.id) || readDue {
                 try await removeSuperseded(account.id, client: client, wallClock: wallClock)
-                try await push(account.id, client: client, wallClock: wallClock)
+            }
+            try await push(account.id, client: client, wallClock: wallClock)
+            if readDue {
                 try await importFoods(account.id, &state, client: client, wallClock: wallClock)
                 lastRead[account.id] = now()
             }
@@ -264,7 +310,9 @@ actor GlookoBridge: Service {
 
     // MARK: Following Sugarbar's records
 
-    private func followRecords(_ accountId: Int64, _ state: inout State, wallClock: GlookoWallClock) async throws {
+    private func followRecords(_ account: Account, _ state: inout State, wallClock: GlookoWallClock) async throws {
+        let accountId = account.id
+        let enabled = account.enabled, settingsSeq = account.settingsSeq, wasOff = state.wasOff
         while true {
             let rows = try await db.query(
                 """
@@ -294,12 +342,21 @@ actor GlookoBridge: Service {
                     if isNew {
                         guard let wanted, wanted.eventAt >= saved.pushFrom else { continue }
                         link = GlookoLink(sourceKind: change.kind, sourceId: change.id, guid: guid, origin: "sugarbar", desired: wanted, eventAt: wanted.eventAt)
+                        // The settings record holds only its latest version: older changes are judged by what the last cycle saw.
+                        let sendingWasOn = settingsSeq.map { change.seq < $0 } == true ? !wasOff : enabled
+                        if !sendingWasOn { link?.status = GlookoLink.skipped }
                     }
                     guard var current = link else { continue }
                     let next = current.removalReason != nil ? current.desired.deleted() : (wanted ?? current.desired.deleted())
                     if !isNew && next.fingerprint == current.desiredFingerprint { continue }
                     current.desired = next
                     current.eventAt = next.eventAt
+                    if current.status == GlookoLink.skipped {
+                        current.desiredFingerprint = next.fingerprint
+                        current.pushedFingerprint = next.fingerprint
+                        try await self.save(accountId, &current, statuses: &statuses, on: connection)
+                        continue
+                    }
                     current.markDirty(at: self.now())
                     if !current.isDirty { current.status = next.isDeleted ? (current.removalReason != nil ? "removed" : "deleted") : "sent" }
                     try await self.save(accountId, &current, statuses: &statuses, on: connection)
@@ -358,6 +415,10 @@ actor GlookoBridge: Service {
                 if link.sourceKind == GlookoItems.manualDoseKind, !link.desired.isDeleted {
                     link.addEcho()
                 }
+                // The feed hands this write back; it must not read as an edit made in the Glooko app.
+                if link.origin == "glooko", link.sourceKind == GlookoItems.mealKind {
+                    link.remoteFingerprint = GlookoItems.remoteFingerprint(link.desired)
+                }
                 try await saveAndPublish(accountId, &link)
             }
         }
@@ -411,17 +472,44 @@ actor GlookoBridge: Service {
         return lines
     }
 
-    // MARK: Pen doses superseding manual ones
+    // MARK: Glooko doses superseding manual ones
+
+    private func hasUnsentManualDose(_ accountId: Int64) async throws -> Bool {
+        for try await found in try await db.query(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM glooko_links
+                WHERE account_id = \(accountId) AND source_kind = 'manualDose' AND NOT written AND removal_reason IS NULL
+                    AND (desired->>'softDeleted')::boolean = false AND desired_fingerprint IS DISTINCT FROM pushed_fingerprint
+                    AND status <> 'failed' AND event_at > \(now().addingTimeInterval(-Self.removalLookback))
+            )
+            """,
+            logger: logger
+        ).decode(Bool.self) {
+            return found
+        }
+        return false
+    }
+
+    private struct GraphDose {
+        let key: String
+        let kind: String
+        let units: Double
+        let at: Date
+        let isFromPen: Bool
+    }
 
     /// Same rule as the apps' `reconcileDoses`: same kind, units within 0.01, at most 20 minutes
-    /// apart, closest pairs first, each pen dose used once.
+    /// apart, closest pairs first, each Glooko dose used once. A dose typed into the Glooko app
+    /// counts like a pen dose; the bridge's own entries, which the graph returns without an id, never do.
     private func removeSuperseded(_ accountId: Int64, client: GlookoClient, wallClock: GlookoWallClock) async throws {
-        let live = try await links(
-            """
-            WHERE account_id = \(accountId) AND source_kind = 'manualDose' AND origin = 'sugarbar' AND removal_reason IS NULL
-                AND (desired->>'softDeleted')::boolean = false AND event_at > \(now().addingTimeInterval(-Self.removalLookback))
-            """
+        let recent = try await links(
+            "WHERE account_id = \(accountId) AND source_kind = 'manualDose' AND event_at > \(now().addingTimeInterval(-Self.removalLookback - 86400))"
         )
+        let lookback = now().addingTimeInterval(-Self.removalLookback)
+        let live = recent.filter {
+            $0.origin == "sugarbar" && $0.removalReason == nil && !$0.desired.isDeleted && $0.status != GlookoLink.skipped && $0.eventAt > lookback
+        }
         guard let earliest = live.map(\.eventAt).min(), let latest = live.map(\.eventAt).max() else { return }
         var used = Set<String>()
         for try await key in try await db.query(
@@ -434,36 +522,60 @@ actor GlookoBridge: Service {
             from: wallClock.format(earliest.addingTimeInterval(-Self.matchTolerance)),
             to: wallClock.format(latest.addingTimeInterval(Self.matchTolerance))
         )
-        let penDoses = ([("bolus", graph.bolus), ("basal", graph.basal)] as [(String, [GlookoGraphDose])]).flatMap { kind, doses in
-            doses.compactMap { dose -> (key: String, kind: String, units: Double, at: Date)? in
-                guard dose.isFromPen, let units = dose.value, let timestamp = dose.timestamp, let at = wallClock.parse(timestamp) else { return nil }
-                return ("\(kind)|\(timestamp)|\(units)", kind, units, at)
-            }
-        }.filter { !used.contains($0.key) }
-
-        var candidates: [(link: Int, pen: Int, gap: TimeInterval)] = []
-        for (linkIndex, link) in live.enumerated() {
-            for (penIndex, pen) in penDoses.enumerated() {
-                let gap = abs(pen.at.timeIntervalSince(link.eventAt))
-                guard link.desired.fields["insulinType"]?.stringValue == pen.kind,
-                      let units = link.desired.fields["value"]?.doubleValue, abs(units - pen.units) < 0.01,
-                      gap <= Self.matchTolerance
-                else { continue }
-                candidates.append((linkIndex, penIndex, gap))
+        let doses = ([("bolus", graph.bolus), ("basal", graph.basal)] as [(String, [GlookoGraphDose])]).flatMap { kind, doses in
+            doses.compactMap { dose -> GraphDose? in
+                guard let units = dose.value, let timestamp = dose.timestamp, let at = wallClock.parse(timestamp) else { return nil }
+                return GraphDose(key: "\(kind)|\(timestamp)|\(units)", kind: kind, units: units, at: at, isFromPen: dose.isFromPen)
             }
         }
-        var pairedLinks = Set<Int>(), pairedPens = Set<Int>()
-        for pair in candidates.sorted(by: { $0.gap < $1.gap }) where !pairedLinks.contains(pair.link) && !pairedPens.contains(pair.pen) {
+        let own = Self.ownEntries(among: doses, links: recent)
+        let glookoDoses = doses.enumerated().filter { !own.contains($0.offset) && !used.contains($0.element.key) }.map(\.element)
+
+        var candidates: [(link: Int, dose: Int, gap: TimeInterval)] = []
+        for (linkIndex, link) in live.enumerated() {
+            for (doseIndex, dose) in glookoDoses.enumerated() {
+                let gap = abs(dose.at.timeIntervalSince(link.eventAt))
+                guard link.desired.fields["insulinType"]?.stringValue == dose.kind,
+                      let units = link.desired.fields["value"]?.doubleValue, abs(units - dose.units) < 0.01,
+                      gap <= Self.matchTolerance
+                else { continue }
+                candidates.append((linkIndex, doseIndex, gap))
+            }
+        }
+        var pairedLinks = Set<Int>(), pairedDoses = Set<Int>()
+        for pair in candidates.sorted(by: { $0.gap < $1.gap }) where !pairedLinks.contains(pair.link) && !pairedDoses.contains(pair.dose) {
             pairedLinks.insert(pair.link)
-            pairedPens.insert(pair.pen)
+            pairedDoses.insert(pair.dose)
             var link = live[pair.link]
-            let pen = penDoses[pair.pen]
-            link.removalReason = "Pen dose of \(Self.formatUnits(pen.units)) U at \(wallClock.clockTime(pen.at)) arrived in Glooko"
-            link.supersededBy = pen.key
+            let dose = glookoDoses[pair.dose]
+            let what = "\(Self.formatUnits(dose.units)) U at \(wallClock.clockTime(dose.at))"
+            link.removalReason = dose.isFromPen ? "Pen dose of \(what) arrived in Glooko" : "Dose of \(what) was entered in Glooko"
+            link.supersededBy = dose.key
             link.desired = link.desired.deleted()
             link.markDirty(at: now())
             try await saveAndPublish(accountId, &link)
         }
+    }
+
+    /// The graph entries that are the bridge's own writes. Every link that was ever written claims
+    /// the one entry closest to a version it sent, also after that entry was deleted, so an entry is
+    /// left over as someone else's only when Glooko holds more of them than the bridge wrote.
+    private static func ownEntries(among doses: [GraphDose], links: [GlookoLink]) -> Set<Int> {
+        var claims: [(link: Int, dose: Int, gap: TimeInterval)] = []
+        for (linkIndex, link) in links.enumerated() where link.written {
+            let versions = link.sentVersions
+            for (doseIndex, dose) in doses.enumerated() where !dose.isFromPen {
+                let gap = versions.filter { $0.kind == dose.kind && abs($0.units - dose.units) < 0.01 }
+                    .map { abs(dose.at.timeIntervalSince1970 - $0.t) }.min()
+                if let gap, gap <= echoTolerance { claims.append((linkIndex, doseIndex, gap)) }
+            }
+        }
+        var claiming = Set<Int>(), claimed = Set<Int>()
+        for claim in claims.sorted(by: { $0.gap < $1.gap }) where !claiming.contains(claim.link) && !claimed.contains(claim.dose) {
+            claiming.insert(claim.link)
+            claimed.insert(claim.dose)
+        }
+        return claimed
     }
 
     static func formatUnits(_ units: Double) -> String {
@@ -497,21 +609,30 @@ actor GlookoBridge: Service {
         if var link = try await link(accountId, collection: "foods", guid: food.guid, on: connection) {
             // Sugarbar's own entries come back through the feed; Sugarbar stays their source.
             guard link.origin == "glooko", link.remoteFingerprint != remote else { return }
-            link.remoteFingerprint = remote
             if food.softDeleted == true {
                 try batch.append(kind: GlookoItems.mealKind, id: link.sourceId, updatedAt: date, deleted: true, payload: .object([:]))
                 link.desired = link.desired.deleted()
                 link.status = "deleted"
             } else {
-                guard let id = UUID(uuidString: link.sourceId),
-                      let payload = GlookoItems.mealPayload(id: id, food: food, wallClock: wallClock),
+                // An edit made in Sugarbar that is still waiting to go out replaces Glooko's copy.
+                guard !link.isDirty else { return }
+                let stored = try await storedMeal(accountId, id: link.sourceId, on: connection)
+                let payload = if let stored {
+                    GlookoItems.merging(food, into: stored, sent: link.desired, wallClock: wallClock)
+                } else {
+                    UUID(uuidString: link.sourceId).flatMap { GlookoItems.mealPayload(id: $0, food: food, wallClock: wallClock) }
+                }
+                guard let payload,
                       let item = GlookoItems.item(sourceKind: GlookoItems.mealKind, payload: payload, guid: link.guid, mealGuid: link.desired.fields["mealGuid"]?.stringValue, wallClock: wallClock)
                 else { return }
-                try batch.append(kind: GlookoItems.mealKind, id: link.sourceId, updatedAt: date, deleted: false, payload: payload)
-                link.desired = item
-                link.eventAt = item.eventAt
-                link.status = "imported"
+                if payload != stored {
+                    try batch.append(kind: GlookoItems.mealKind, id: link.sourceId, updatedAt: date, deleted: false, payload: payload)
+                    link.desired = item
+                    link.eventAt = item.eventAt
+                    link.status = "imported"
+                }
             }
+            link.remoteFingerprint = remote
             link.desiredFingerprint = link.desired.fingerprint
             link.pushedFingerprint = link.desiredFingerprint
             try await save(accountId, &link, statuses: &batch, on: connection)
@@ -529,6 +650,16 @@ actor GlookoBridge: Service {
         link.written = true
         link.status = "imported"
         try await save(accountId, &link, statuses: &batch, on: connection)
+    }
+
+    private func storedMeal(_ accountId: Int64, id: String, on connection: PostgresConnection) async throws -> JSONValue? {
+        for try await payload in try await connection.query(
+            "SELECT payload::text FROM records WHERE account_id = \(accountId) AND kind = \(GlookoItems.mealKind) AND id = \(id) AND NOT deleted",
+            logger: logger
+        ).decode(String.self) {
+            return try? JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8))
+        }
+        return nil
     }
 
     // MARK: Link rows
@@ -576,6 +707,9 @@ actor GlookoBridge: Service {
 }
 
 struct GlookoLink {
+    /// Logged while Send to Glooko was off: the row stays so later edits are not sent either, until `resend`.
+    static let skipped = "skipped"
+
     var sourceKind: String
     var sourceId: String
     var collection: String
@@ -625,13 +759,32 @@ struct GlookoLink {
         if !echoes.contains(echo) { echoes.append(echo) }
     }
 
+    /// Every (kind, units, time) this link may have put in Glooko, including a write that was never confirmed.
+    var sentVersions: [(kind: String, units: Double, t: TimeInterval)] {
+        var versions = echoes.compactMap { echo -> (kind: String, units: Double, t: TimeInterval)? in
+            guard case .object(let fields) = echo, let kind = fields["kind"]?.stringValue,
+                  let units = fields["units"]?.doubleValue, let t = fields["t"]?.doubleValue
+            else { return nil }
+            return (kind, units, t)
+        }
+        if let kind = desired.fields["insulinType"]?.stringValue, let units = desired.fields["value"]?.doubleValue {
+            versions.append((kind, units, eventAt.timeIntervalSince1970))
+        }
+        return versions
+    }
+
     var statusPayload: [String: JSONValue] {
         let state: String = switch status {
         case "pending": "waiting"
         default: status
         }
         var payload: [String: JSONValue] = ["state": .string(state), "glookoId": .string(guid)]
-        if let message = status == "removed" ? removalReason : lastError { payload["message"] = .string(message) }
+        let message: String? = switch status {
+        case "removed": removalReason
+        case Self.skipped: "Logged while Send to Glooko was off"
+        default: lastError
+        }
+        if let message { payload["message"] = .string(message) }
         if sourceKind == GlookoItems.manualDoseKind { payload["echoes"] = .array(echoes) }
         return payload
     }
