@@ -1,0 +1,11 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    env: ["DOCKER_BUILDKIT=1"]
+    args: ["build", "-f", "Server/Dockerfile", "-t", "${_IMAGE}:${_TAG}", "-t", "${_IMAGE}:latest", "."]
+images: ["${_IMAGE}:${_TAG}", "${_IMAGE}:latest"]
+substitutions:
+  _IMAGE: europe-north1-docker.pkg.dev/${PROJECT_ID}/sugarbar/server
+  _TAG: manual
+timeout: 3600s
+options:
+  dynamicSubstitutions: true

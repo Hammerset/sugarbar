@@ -33,7 +33,7 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 
 | Variable | Default | |
 |---|---|---|
-| `DATABASE_URL` | required | `postgres://user:password@host:5432/db?sslmode=…`. `sslmode` is `disable`, `prefer` (default), `require` (encrypted, certificate not verified) or `verify-full`. `?host=/cloudsql/<instance>` connects over a Unix socket (Cloud SQL). |
+| `DATABASE_URL` | required | `postgres://user:password@host:5432/db?sslmode=…`. `sslmode` is `disable`, `prefer` (default), `require` (encrypted, certificate not verified) or `verify-full` (against the system roots, or the CA file named by `sslrootcert`; the image carries Supabase's root at `/etc/sugarbar/certs/supabase-root-2021.crt`). `?host=/cloudsql/<instance>` connects over a Unix socket (Cloud SQL). |
 | `PORT` | `8080` | |
 | `HOST` | `0.0.0.0` | |
 | `LOG_LEVEL` | `info` | |
@@ -42,6 +42,7 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 | `PUBLIC_URL` | unset | `https://host` the server is reachable at from the internet (TLS terminated in front of it). Turns on the OAuth sign-in for claude.ai connectors and makes `/mcp` take OAuth tokens only; see [Claude on the phone](#claude-on-the-phone-the-web-and-in-cloud-sessions). Required on Cloud Run: the server refuses to start when `K_SERVICE` is set and this is not. |
 | `MCP_ACCOUNT_TOKENS` | unset | `allow` keeps the static account tokens working on `/mcp` when `PUBLIC_URL` is set. |
 | `TRUSTED_PROXY_HOPS` | `1` on Cloud Run, else `0` | How many proxies in front of the server append the caller's address to `X-Forwarded-For`. The rate limits count a caller under the entry that many places from the right; with `0` the header is ignored and the connection's own address is used. Set `2` behind a load balancer in front of Cloud Run. Too high a number lets callers pick their own address. |
+| `GLOOKO_TRIGGER_SECRET` | unset | Runs the Glooko bridge one cycle per `POST /internal/glooko/run` with `Authorization: Bearer <secret>` (Cloud Scheduler) instead of every 5 seconds in the background. Use it wherever instances are frozen between requests or more than one can run. |
 | `GLOOKO_SIGN_IN_URL` | `https://my.glooko.com/users/sign_in?locale=en-GB` | Only for pointing the bridge at a fake Glooko in tests. |
 
 Migrations run at startup (table `schema_migrations`), so a new version upgrades the schema by itself.
@@ -180,7 +181,7 @@ docker compose exec -T db pg_dump -U sugarbar -Fc sugarbar > sugarbar-$(date +%F
 docker compose exec -T db pg_restore -U sugarbar -d sugarbar --clean --if-exists < sugarbar-2026-11-16.dump
 ```
 
-For the local server, `backup/install.sh` installs a launchd agent (`com.sugarbar.server-backup`) that runs `backup/backup.sh` daily at 03:30 (or at the next wake): a `pg_dump -Fc` of `sugarbar-db-1` into `~/Documents/privat/sugarbar-backups`, keeping the newest 14. Three environment variables override those: `SUGARBAR_BACKUP_DIR` (where the dumps go), `SUGARBAR_DB_CONTAINER` (the Postgres container to dump, for a compose project not named `sugarbar`) and `SUGARBAR_BACKUP_KEEP` (how many dumps to keep). They apply as they are when you run `backup/backup.sh` by hand; the launchd agent passes none, so for the nightly run add them under an `EnvironmentVariables` dictionary in `backup/com.sugarbar.server-backup.plist` and run `backup/install.sh` again. It logs to `~/Library/Logs/sugarbar-backup.log`; run it at once with `launchctl kickstart gui/$(id -u)/com.sugarbar.server-backup`. Check a dump by restoring it into a throwaway database:
+`backup/install.sh` installs a launchd agent (`com.sugarbar.server-backup`) on the Mac that runs `backup/backup.sh` daily at 03:30 (or at the next wake). If the Keychain holds a generic password `sugarbar-supabase-db` (the hosted `DATABASE_URL`) it dumps the `public` schema of that database with `pg_dump` from the `postgres:17` image (Docker must be running); otherwise it dumps the local `sugarbar-db-1`. Dumps go into `~/Documents/privat/sugarbar-backups`, keeping the newest 14. Four environment variables override those: `SUGARBAR_BACKUP_DIR` (where the dumps go), `SUGARBAR_BACKUP_KEYCHAIN_ITEM` (the Keychain item holding the hosted URL), `SUGARBAR_DB_CONTAINER` (the local Postgres container, for a compose project not named `sugarbar`) and `SUGARBAR_BACKUP_KEEP` (how many dumps to keep). They apply as they are when you run `backup/backup.sh` by hand; the launchd agent passes none, so for the nightly run add them under an `EnvironmentVariables` dictionary in `backup/com.sugarbar.server-backup.plist` and run `backup/install.sh` again. It logs to `~/Library/Logs/sugarbar-backup.log`; run it at once with `launchctl kickstart gui/$(id -u)/com.sugarbar.server-backup`. Check a dump by restoring it into a throwaway database:
 
 ```sh
 docker exec sugarbar-db-1 createdb -U sugarbar restore_test
@@ -205,11 +206,59 @@ docker stop sugarbar-test-db
 
 ## Deploy
 
-Neither deploy below has been tried yet; treat them as a starting point.
+The production server runs on **Google Cloud Run** in `europe-north1` (Finland) against **Supabase** Postgres in `eu-north-1` (Stockholm), both on free tiers. Supabase rather than Neon because Neon's free plan counts compute hours and suspends only after 5 idle minutes; the apps sync every 5 minutes, so the database would never sleep (about 180 compute hours a month against 100 free).
 
-**Fly.io (untested).** From `Server/`: `fly launch --no-deploy` (it picks up the Dockerfile; set the internal port to 8080), create a database with `fly postgres create` or use any hosted Postgres, then `fly secrets set DATABASE_URL='postgres://…?sslmode=require'` and `fly deploy`. Create an account with `fly ssh console -C "sugarbar-server create-account me"`.
+### What runs where
 
-**Google Cloud Run (untested).** Build and push the image (`gcloud builds submit --tag REGION-docker.pkg.dev/PROJECT/sugarbar/server` from `Server/`), create a Cloud SQL for PostgreSQL instance, then `gcloud run deploy sugarbar-server --image … --add-cloudsql-instances PROJECT:REGION:INSTANCE --set-secrets DATABASE_URL=sugarbar-database-url:latest`, where the secret is `postgres://user:password@/sugarbar?host=/cloudsql/PROJECT:REGION:INSTANCE`. Cloud Run sets `PORT` itself. Run admin commands with a Cloud Run job using the same image and arguments, e.g. `create-account me`.
+| Piece | Where | Notes |
+|---|---|---|
+| Server | Cloud Run service `sugarbar-server`, project `sugarbar-hammerset` | Request-based billing (CPU only during requests), min 0 / max 2 instances, concurrency 20, 1 vCPU, 512 MiB, 120 s timeout. Scales to zero; a cold start takes a couple of seconds. |
+| Image | Artifact Registry `europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server` | Built by Cloud Build from `Server/cloudbuild.yaml`; the cleanup policy keeps the 3 newest images. |
+| Database | Supabase project `sugarbar` (org Sugarbar), session pooler `aws-0-eu-north-1.pooler.supabase.com:5432` | TLS verified against the Supabase root CA shipped in the image. The `anon` and `authenticated` roles have no rights in `public`, so Supabase's Data API cannot read the tables. |
+| Secrets | Secret Manager, region `europe-north1` | `sugarbar-database-url`, `sugarbar-glooko-trigger`, `sugarbar-glooko-credentials`. Readable by the runtime service account `sugarbar-run` only. |
+| Glooko bridge | Cloud Scheduler job `sugarbar-glooko` in `europe-west1` (Scheduler has no `europe-north1`), every 5 minutes | `POST /internal/glooko/run` with the trigger secret runs one bridge cycle; no retries, so two cycles never overlap. |
+
+### Build and deploy
+
+From the repository root, with gcloud signed in to the account that owns the project (here a separate configuration, `CLOUDSDK_ACTIVE_CONFIG_NAME=sugarbar`):
+
+```sh
+gcloud builds submit . --config Server/cloudbuild.yaml --substitutions=_TAG=$(git rev-parse --short HEAD)
+
+gcloud run deploy sugarbar-server --region europe-north1 \
+  --image europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server:$(git rev-parse --short HEAD) \
+  --service-account sugarbar-run@sugarbar-hammerset.iam.gserviceaccount.com --allow-unauthenticated \
+  --min-instances 0 --max-instances 2 --concurrency 20 --cpu 1 --memory 512Mi --timeout 120 --cpu-throttling \
+  --set-env-vars PUBLIC_URL=https://sugarbar-server-486902256155.europe-north1.run.app,MCP_ACCOUNT_TOKENS=allow,TZ=Europe/Oslo,GLOOKO_CREDENTIALS_FILE=/secrets/glooko/credentials.json \
+  --set-secrets DATABASE_URL=sugarbar-database-url:latest,GLOOKO_TRIGGER_SECRET=sugarbar-glooko-trigger:latest,/secrets/glooko/credentials.json=sugarbar-glooko-credentials:1
+```
+
+`.gcloudignore` uploads only what the image needs. Migrations run when an instance starts. Env secrets are read once per instance start; the Glooko file is pinned to a version number so it is not fetched again on every read, so after `gcloud secrets versions add` deploy again with the new number.
+
+**Glooko login.** Write the credentials file with `set-glooko` against any `GLOOKO_CREDENTIALS_FILE` on your machine and upload it, then delete the local copy:
+
+```sh
+security find-generic-password -s sugarbar-glooko -w | GLOOKO_CREDENTIALS_FILE=/tmp/glooko.json DATABASE_URL="$(security find-generic-password -s sugarbar-supabase-db -w)" swift run sugarbar-server set-glooko <account> you@example.com
+gcloud secrets versions add sugarbar-glooko-credentials --data-file=/tmp/glooko.json && rm /tmp/glooko.json
+```
+
+**Admin commands** (`create-account`, `create-token`, `set-owner-password`, `revoke-oauth`, `resend-glooko` …) run from the Mac against the hosted database: `DATABASE_URL="$(security find-generic-password -s sugarbar-supabase-db -w)" swift run sugarbar-server <command>` from `Server/`.
+
+### Cost guardrails
+
+- The billing account has a €1 budget with alerts at 50% and 100%.
+- Free allowances in use: Cloud Run 180,000 vCPU-s, 360,000 GiB-s and 2M requests a month (this load is about 30,000 vCPU-s and 60,000 requests); Artifact Registry 0.5 GB; Secret Manager 6 secret versions and 10,000 accesses (3 versions; accesses only at instance start); Cloud Scheduler 3 jobs (1 used); Cloud Build 2,500 minutes a month on the default machine (a build takes about 20). Supabase Free: 500 MB database (about 15 MB used), 5 GB egress.
+- Keep request-based billing (`--cpu-throttling`) and `--min-instances 0`. Instance-based billing or a warm instance would run around the clock and leave the free tier.
+- Egress from Europe is not in Cloud Run's free 1 GB (North America only); at this volume it is cents.
+- Supabase Free pauses a project after a week without requests and has no backups; the Glooko job keeps it awake, and the Mac's backup agent (below) takes the daily dump.
+
+### Scaling up for more users
+
+- The schema is already multi-account: `create-account` per user, and each user's Glooko login goes into the credentials file under their account name.
+- Raise `--max-instances` as traffic grows. Each instance opens at most 5 database connections; the Supabase Free session pooler allows about 15, so beyond 2–3 instances move to the transaction pooler (port 6543) or Supabase Pro.
+- Supabase Pro ($25/month) adds daily backups, point-in-time recovery as an add-on, no pausing and more connections. Cloud SQL (`?host=/cloudsql/…`) works too.
+- One Glooko cycle handles every account in turn and holds a per-account advisory lock, so more instances never double a push. With many accounts, shorten the schedule or split accounts across jobs.
+- A custom domain (`gcloud run domain-mappings create`) keeps the URL stable if the service ever moves; `PUBLIC_URL` must then be the new origin, and claude.ai connectors added again.
 
 ## How sync stays correct with several devices
 
