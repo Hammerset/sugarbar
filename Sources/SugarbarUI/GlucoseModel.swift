@@ -57,6 +57,7 @@ open class GlucoseModel {
     private var lastDoseFetch: Date?
     private var isSyncingGlooko = false
     private var historyRevision = 0
+    @ObservationIgnored private var pollInFlight: Task<PollOutcome, Never>?
 
     public init(
         platform: Platform,
@@ -411,8 +412,18 @@ open class GlucoseModel {
     }
 
     /// Background refreshes skip Glooko, Meal Plans and Sync: the widget shows none of them, and the task budget is tight.
+    /// A call made while a poll is running waits for that poll, so one Reading is fetched and alerted on once.
     @discardableResult
     public func pollOnce(includingInsulin: Bool = true) async -> PollOutcome {
+        if let pollInFlight { return await pollInFlight.value }
+        let poll = Task { await poll(includingInsulin: includingInsulin) }
+        pollInFlight = poll
+        let outcome = await withTaskCancellationHandler { await poll.value } onCancel: { poll.cancel() }
+        pollInFlight = nil
+        return outcome
+    }
+
+    private func poll(includingInsulin: Bool) async -> PollOutcome {
         now = Date()
         if storageGate.isOpen {
             settings = settingsStore.load()

@@ -4,24 +4,38 @@ import Testing
 import SugarbarCore
 @testable import SugarbarUI
 
+private struct NoCredentials: CredentialStore {
+    func loadCredentials() -> Credentials? { nil }
+    func saveCredentials(_ credentials: Credentials) {}
+    func clearCredentials() {}
+    func loadToken() -> String? { nil }
+    func saveToken(_ token: String) {}
+    func clearToken() {}
+}
+
 @MainActor
-@Suite struct GlucoseModelSettingsTests {
+@Suite final class GlucoseModelSettingsTests {
+    private let directory = FileManager.default.temporaryDirectory.appending(path: "sugarbar.test.\(UUID().uuidString)")
+
+    deinit {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
     private func makeModel(settingsStore: SettingsStore, gate: StoreWriteGate = StoreWriteGate()) -> GlucoseModel {
-        GlucoseModel(
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: directory.appending(path: "defaults").path)!
+        return GlucoseModel(
             platform: .init(signedOutMessage: "Signed out", pollsWhileSignedOut: false),
             settingsStore: settingsStore,
             mealStore: InMemoryMealStore(),
             historyStore: InMemoryHistoryStore(),
             storageGate: gate,
             alerter: nil,
-            credentialStore: InMemoryCredentialStore(),
-            glookoCredentialStore: InMemoryCredentialStore(),
-            graphSnapshotStore: InMemoryGraphSnapshotStore(),
-            forecastLog: InMemoryForecastLogStore(),
-            syncSettings: SyncSettingsStore(
-                defaults: UserDefaults(suiteName: "sugarbar.test.\(UUID().uuidString)")!,
-                tokenStore: InMemoryCredentialStore()
-            ),
+            credentialStore: NoCredentials(),
+            glookoCredentialStore: NoCredentials(),
+            graphSnapshotStore: UserDefaultsGraphSnapshotStore(defaults: defaults),
+            forecastLog: FileForecastLogStore(directory: directory.appending(path: "forecasts")),
+            syncSettings: SyncSettingsStore(defaults: defaults, tokenStore: NoCredentials()),
             syncStateStore: InMemorySyncStateStore()
         )
     }
