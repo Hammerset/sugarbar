@@ -213,18 +213,29 @@ The production server runs on **Google Cloud Run** in `europe-north1` (Finland) 
 | Piece | Where | Notes |
 |---|---|---|
 | Server | Cloud Run service `sugarbar-server`, project `sugarbar-hammerset` | Request-based billing (CPU only during requests), min 0 / max 2 instances, concurrency 20, 1 vCPU, 512 MiB, 120 s timeout. Scales to zero; a cold start takes a couple of seconds. |
-| Image | Artifact Registry `europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server` | Built by Cloud Build from `Server/cloudbuild.yaml`; the cleanup policy keeps the 3 newest images. |
+| Image | Artifact Registry `europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server`, tagged with the commit | Built by Cloud Build from `Server/cloudbuild.yaml`; the cleanup policy keeps the 3 newest images. `sugarbar/swift-deps` holds the compiled Swift packages that builds reuse. |
+| Deploys | Cloud Build trigger `sugarbar-server-main` (region `europe-north1`, GitHub connection `sugarbar-github`), runs as `sugarbar-deploy` | Fires on pushes to `main` that touch the server; see below. |
 | Database | Supabase project `sugarbar` (org Sugarbar), session pooler `aws-0-eu-north-1.pooler.supabase.com:5432` | TLS verified against the Supabase root CA shipped in the image. The `anon` and `authenticated` roles have no rights in `public`, so Supabase's Data API cannot read the tables. |
 | Secrets | Secret Manager, region `europe-north1` | `sugarbar-database-url`, `sugarbar-glooko-trigger`, `sugarbar-glooko-credentials`. Readable by the runtime service account `sugarbar-run` only. |
 | Glooko bridge | Cloud Scheduler job `sugarbar-glooko` in `europe-west1` (Scheduler has no `europe-north1`), every 5 minutes | `POST /internal/glooko/run` with the trigger secret runs one bridge cycle; no retries, so two cycles never overlap. |
 
 ### Build and deploy
 
-From the repository root, with gcloud signed in to the account that owns the project (here a separate configuration, `CLOUDSDK_ACTIVE_CONFIG_NAME=sugarbar`):
+**Merging to `main` deploys.** The trigger `sugarbar-server-main` runs `Server/cloudbuild.yaml` when a push to `main` changes `Server/**`, `Sources/SugarbarCore/**`, `Sources/SugarbarUI/**` or `Package.swift`; a change anywhere else builds nothing. The build tags the image with the short commit SHA (and `latest`), pushes it, and runs `gcloud run services update sugarbar-server --image …`, so the new revision keeps the service's env vars, secrets and scaling flags. Watch it under Cloud Build → History (region `europe-north1`), or `gcloud builds list --region europe-north1`.
+
+**Dependency cache.** The Dockerfile compiles the Swift packages in their own stage against stub sources, and the build pushes the result to `sugarbar/swift-deps:<key>`, where the key hashes `Package.swift`, `Server/Package.swift`, `Server/Package.resolved` and the Dockerfile up to that stage. Later builds pull it and only compile SugarbarCore, the server and the link. Changing a dependency, the Swift image or that part of the Dockerfile gives a new key and one full build. `SWIFT_IMAGE` is pinned by digest because the cached modules only work with the same compiler; to move to a newer Swift, update the tag and digest together.
+
+**Service account.** The trigger runs as `sugarbar-deploy`, which holds only: `roles/artifactregistry.writer` on the `sugarbar` repository, `roles/run.developer` on the `sugarbar-server` service, `roles/iam.serviceAccountUser` on `sugarbar-run`, and `roles/logging.logWriter` on the project (builds log to Cloud Logging only).
+
+**By hand**, from the repository root, with gcloud signed in to the account that owns the project (here a separate configuration, `CLOUDSDK_ACTIVE_CONFIG_NAME=sugarbar`). A build that is not from the trigger pushes the image but does not deploy it:
 
 ```sh
 gcloud builds submit . --config Server/cloudbuild.yaml --substitutions=_TAG=$(git rev-parse --short HEAD)
+```
 
+To change the service's configuration (env vars, secrets, scaling), deploy with all flags:
+
+```sh
 gcloud run deploy sugarbar-server --region europe-north1 \
   --image europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server:$(git rev-parse --short HEAD) \
   --service-account sugarbar-run@sugarbar-hammerset.iam.gserviceaccount.com --allow-unauthenticated \

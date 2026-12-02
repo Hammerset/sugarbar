@@ -1,11 +1,32 @@
-FROM swift:6.4-noble AS build
+# syntax=docker/dockerfile:1
+# The digest pins the compiler: cached dependency builds only link against the exact same one.
+ARG SWIFT_IMAGE=swift:6.4-noble@sha256:2bc2056cd84d930f86b8a292858f7696b0e469e95d06cd74f4a542666dd32222
+ARG DEPS_IMAGE=deps
+
+FROM ${SWIFT_IMAGE} AS deps-build
+WORKDIR /build
+COPY Package.swift ./
+COPY Server/Package.swift Server/Package.resolved Server/
+RUN for d in Sources/SugarbarCore Sources/SugarbarUI Server/Sources/SugarbarServer Server/Tests/SugarbarServerTests; do \
+      mkdir -p "$d" && touch "$d/Stub.swift"; done \
+    && mkdir -p Server/Sources/sugarbar-server && touch Server/Sources/sugarbar-server/main.swift
+WORKDIR /build/Server
+RUN swift build -c release --product sugarbar-server --static-swift-stdlib \
+    && rm -rf .build/repositories .build/out/Products/*/sugarbar-server
+
+FROM scratch AS deps
+COPY --from=deps-build /build/Server/.build /.build
+
+FROM ${DEPS_IMAGE} AS cached-deps
+
+FROM ${SWIFT_IMAGE} AS build
 WORKDIR /build
 COPY Package.swift ./
 COPY Sources ./Sources
 COPY Tests ./Tests
 WORKDIR /build/Server
 COPY Server/Package.swift Server/Package.resolved ./
-RUN swift package resolve
+COPY --from=cached-deps /.build ./.build
 COPY Server/Sources ./Sources
 COPY Server/Tests ./Tests
 RUN swift build -c release --product sugarbar-server --static-swift-stdlib \

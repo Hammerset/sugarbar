@@ -1,11 +1,50 @@
 steps:
-  - name: gcr.io/cloud-builders/docker
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
     env: ["DOCKER_BUILDKIT=1"]
-    args: ["build", "-f", "Server/Dockerfile", "-t", "${_IMAGE}:${_TAG}", "-t", "${_IMAGE}:latest", "."]
-images: ["${_IMAGE}:${_TAG}", "${_IMAGE}:latest"]
+    args:
+      - -euo
+      - pipefail
+      - -c
+      - |
+        # The dependency build is keyed by everything it reads: the manifests and its part of the Dockerfile.
+        key=$$( (cat Package.swift Server/Package.swift Server/Package.resolved; sed '/^FROM scratch AS deps$$/q' Server/Dockerfile) | sha256sum | cut -c1-16)
+        deps="${_DEPS_IMAGE}:$$key"
+        if docker pull -q "$$deps"; then
+          echo "Reusing $$deps"
+        else
+          docker build -f Server/Dockerfile --target deps -t "$$deps" .
+          docker push -q "$$deps"
+        fi
+        tag="$SHORT_SHA"
+        [ -n "$$tag" ] || tag="${_TAG}"
+        docker build -f Server/Dockerfile --build-arg DEPS_IMAGE="$$deps" -t "${_IMAGE}:$$tag" .
+        docker push -q "${_IMAGE}:$$tag"
+        if [ "$BRANCH_NAME" = main ]; then
+          docker tag "${_IMAGE}:$$tag" "${_IMAGE}:latest"
+          docker push -q "${_IMAGE}:latest"
+        fi
+        echo -n "${_IMAGE}:$$tag" > /workspace/image
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -euo
+      - pipefail
+      - -c
+      - |
+        # Only builds from the main trigger roll out; the service keeps its env, secrets and scaling flags.
+        if [ "$BRANCH_NAME" = main ]; then
+          gcloud run services update sugarbar-server --region europe-north1 --image "$$(cat /workspace/image)"
+        else
+          echo "Not deploying: build is not from main"
+        fi
 substitutions:
   _IMAGE: europe-north1-docker.pkg.dev/${PROJECT_ID}/sugarbar/server
+  _DEPS_IMAGE: europe-north1-docker.pkg.dev/${PROJECT_ID}/sugarbar/swift-deps
   _TAG: manual
 timeout: 3600s
 options:
   dynamicSubstitutions: true
+  logging: CLOUD_LOGGING_ONLY
