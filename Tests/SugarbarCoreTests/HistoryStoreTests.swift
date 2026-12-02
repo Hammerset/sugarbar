@@ -29,7 +29,7 @@ import Testing
         #expect(reopened.readings(in: monthEnd.addingTimeInterval(1)...monthEnd.addingTimeInterval(3600)).count == 1)
     }
 
-    @Test func replacesAnEditedDoseAndKeepsTheCursor() {
+    @Test func replacesAnEditedDose() {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = FileHistoryStore(directory: directory)
         let dose = InsulinDose(kind: .bolus, units: 4, timestamp: monthEnd, insulinName: "Novorapid", deviceName: "pen")
@@ -38,11 +38,9 @@ import Testing
         #expect(store.append(doses: [dose]) == 1)
         #expect(store.append(doses: [dose]) == 0)
         #expect(store.append(doses: [edited]) == 1)
-        store.setGlookoCursor(monthEnd)
 
         let reopened = FileHistoryStore(directory: directory)
         #expect(reopened.doses(in: monthEnd.addingTimeInterval(-60)...monthEnd) == [edited])
-        #expect(reopened.glookoCursor() == monthEnd)
     }
 
     @Test func aDoseStoredAgainInAnotherMonthLeavesNoCopyBehind() {
@@ -59,6 +57,21 @@ import Testing
         let reopened = FileHistoryStore(directory: directory)
         #expect(reopened.allDoses() == [moved])
         #expect(reopened.doseDeletions().isEmpty)
+    }
+
+    @Test func deletionsSurviveReopeningAndAReturningDoseClearsItsDeletion() {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FileHistoryStore(directory: directory)
+        let gone = InsulinDose(kind: .bolus, units: 4, timestamp: monthEnd, insulinName: nil, deviceName: "pen")
+        let back = InsulinDose(kind: .bolus, units: 1, timestamp: monthEnd.addingTimeInterval(-3600), insulinName: nil, deviceName: "pen")
+        store.append(doses: [gone, back])
+        store.delete(dose: gone)
+        store.delete(dose: back)
+        store.append(doses: [back])
+
+        let reopened = FileHistoryStore(directory: directory)
+        #expect(reopened.doseDeletions() == [DoseDeletion(id: gone.id, timestamp: gone.timestamp)])
+        #expect(reopened.allDoses() == [back])
     }
 }
 

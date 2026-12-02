@@ -13,10 +13,6 @@ public protocol HistoryStore: AnyObject, Sendable {
     /// Doses deleted and not stored again since. Deletions recorded before they carried a time are left out.
     func doseDeletions() -> [DoseDeletion]
     func earliestReadingDate() -> Date?
-    func glookoCursor() -> Date?
-    func setGlookoCursor(_ date: Date)
-    func lastGlookoReread() -> Date?
-    func setLastGlookoReread(_ date: Date)
     func glookoEchoes() -> Set<GlookoEcho>
     func setGlookoEchoes(_ echoes: Set<GlookoEcho>)
     func glookoZones() -> GlookoZones
@@ -28,28 +24,6 @@ public extension HistoryStore {
     func replace(_ old: InsulinDose, with new: InsulinDose) {
         delete(dose: old)
         append(doses: [new])
-    }
-
-    /// Glooko is the source of truth for its Doses: those stored in `interval` that `fetched` lacks were
-    /// deleted or changed in Glooko (a pen dose marked as priming drops out of its insulin series).
-    @discardableResult
-    func removeGlookoDoses(in interval: ClosedRange<Date>, missingFrom fetched: [InsulinDose]) -> [InsulinDose] {
-        let kept = Set(fetched.map(\.id))
-        let gone = allDoses().filter { !$0.isManual && interval.contains($0.timestamp) && !kept.contains($0.id) }
-        for dose in gone { delete(dose: dose) }
-        return gone
-    }
-
-    /// Glooko Doses sharing a kind and time are numbered afresh on every read. When one of them is
-    /// removed in Glooko the rest move down, and the highest stored number is a second copy of a Dose.
-    @discardableResult
-    func removeGlookoDoses(renumberedIn fetched: [InsulinDose]) -> [InsulinDose] {
-        let kept = Set(fetched.map(\.id))
-        let times = Set(fetched.map(\.sameTimeKey))
-        guard !times.isEmpty else { return [] }
-        let gone = allDoses().filter { !$0.isManual && times.contains($0.sameTimeKey) && !kept.contains($0.id) }
-        for dose in gone { delete(dose: dose) }
-        return gone
     }
 
     func recentManualDoses(now: Date, lookback: TimeInterval = 48 * 3600) -> [InsulinDose] {
@@ -254,32 +228,6 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
         }
     }
 
-    public func glookoCursor() -> Date? {
-        guard let text = try? String(contentsOf: cursorFile, encoding: .utf8),
-              let seconds = TimeInterval(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        else { return nil }
-        return Date(timeIntervalSince1970: seconds)
-    }
-
-    public func setGlookoCursor(_ date: Date) {
-        try? String(Int(date.timeIntervalSince1970)).write(to: cursorFile, atomically: true, encoding: .utf8)
-    }
-
-    private var cursorFile: URL { directory.appending(path: "glooko-cursor") }
-
-    public func lastGlookoReread() -> Date? {
-        guard let text = try? String(contentsOf: rereadFile, encoding: .utf8),
-              let seconds = TimeInterval(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        else { return nil }
-        return Date(timeIntervalSince1970: seconds)
-    }
-
-    public func setLastGlookoReread(_ date: Date) {
-        try? String(Int(date.timeIntervalSince1970)).write(to: rereadFile, atomically: true, encoding: .utf8)
-    }
-
-    private var rereadFile: URL { directory.appending(path: "glooko-reread") }
-
     public func glookoEchoes() -> Set<GlookoEcho> {
         lock.withLock { loadedEchoes() }
     }
@@ -404,8 +352,6 @@ public final class InMemoryHistoryStore: HistoryStore, @unchecked Sendable {
     private var storedReadings: [Reading] = []
     private var storedDoses: [String: InsulinDose] = [:]
     private var deletions: [String: Date] = [:]
-    private var cursor: Date?
-    private var reread: Date?
     private var echoes: Set<GlookoEcho> = []
     private var zones = GlookoZones()
 
@@ -455,10 +401,6 @@ public final class InMemoryHistoryStore: HistoryStore, @unchecked Sendable {
 
     public func earliestReadingDate() -> Date? { lock.withLock { storedReadings.first?.timestamp } }
 
-    public func glookoCursor() -> Date? { lock.withLock { cursor } }
-    public func setGlookoCursor(_ date: Date) { lock.withLock { cursor = date } }
-    public func lastGlookoReread() -> Date? { lock.withLock { reread } }
-    public func setLastGlookoReread(_ date: Date) { lock.withLock { reread = date } }
     public func glookoEchoes() -> Set<GlookoEcho> { lock.withLock { echoes } }
     public func setGlookoEchoes(_ echoes: Set<GlookoEcho>) { lock.withLock { self.echoes = echoes } }
     public func glookoZones() -> GlookoZones { lock.withLock { zones } }

@@ -24,9 +24,7 @@ open class GlucoseModel {
     public private(set) var now = Date()
     public private(set) var settings: Settings
     public private(set) var isSignedIn: Bool
-    public private(set) var isGlookoSignedIn: Bool
     public private(set) var availableConnections: [Connection] = []
-    public private(set) var insulinSyncError: String?
     public private(set) var meals: [Meal]
     public private(set) var forecast: Forecast?
     public private(set) var therapyEstimate: TherapyEstimate?
@@ -43,7 +41,6 @@ open class GlucoseModel {
 
     private let platform: Platform
     private let credentialStore: CredentialStore
-    private let glookoCredentialStore: CredentialStore
     private let settingsStore: SettingsStore
     private let mealStore: MealStore
     private let historyStore: HistoryStore
@@ -51,11 +48,8 @@ open class GlucoseModel {
     private let graphSnapshotStore: GraphSnapshotStore
     private let forecastLog: ForecastLogStore
     private let client: LibreLinkUpClient
-    private let glookoClient: GlookoClient
     private let alerter: GlucoseAlerter?
     private var engine: PollingEngine?
-    private var lastDoseFetch: Date?
-    private var isSyncingGlooko = false
     private var historyRevision = 0
     @ObservationIgnored private var pollInFlight: Task<PollOutcome, Never>?
 
@@ -67,17 +61,14 @@ open class GlucoseModel {
         storageGate: StoreWriteGate,
         alerter: GlucoseAlerter?,
         credentialStore: CredentialStore = KeychainStore(),
-        glookoCredentialStore: CredentialStore = KeychainStore(servicePrefix: glookoKeychainServicePrefix),
         graphSnapshotStore: GraphSnapshotStore = UserDefaultsGraphSnapshotStore(),
         forecastLog: ForecastLogStore = FileForecastLogStore(),
         client: LibreLinkUpClient = LibreLinkUpClient(transport: URLSessionTransport()),
-        glookoClient: GlookoClient = GlookoClient(transport: URLSessionTransport()),
         syncSettings: SyncSettingsStore = SyncSettingsStore(),
         syncStateStore: SyncStateStore = FileSyncStateStore()
     ) {
         self.platform = platform
         self.credentialStore = credentialStore
-        self.glookoCredentialStore = glookoCredentialStore
         self.settingsStore = settingsStore
         self.mealStore = mealStore
         self.historyStore = historyStore
@@ -85,12 +76,10 @@ open class GlucoseModel {
         self.graphSnapshotStore = graphSnapshotStore
         self.forecastLog = forecastLog
         self.client = client
-        self.glookoClient = glookoClient
         self.alerter = alerter
         self.settings = settingsStore.load()
         self.meals = mealStore.load()
         self.isSignedIn = Self.credentials(in: credentialStore, service: "LIBRE") != nil
-        self.isGlookoSignedIn = Self.credentials(in: glookoCredentialStore, service: "GLOOKO") != nil
         self.needsEmptyStorageChoice = !storageGate.isOpen
         self.syncSettings = syncSettings
         // Nothing can be stored while the gate is closed, so Sync waits for the user's choice.
@@ -345,8 +334,6 @@ open class GlucoseModel {
 
     public var accountEmail: String? { libreCredentials()?.email }
 
-    public var glookoAccountEmail: String? { glookoCredentials()?.email }
-
     public func signIn(_ credentials: Credentials) {
         try? credentialStore.saveCredentials(credentials)
         try? credentialStore.clearToken()
@@ -375,20 +362,6 @@ open class GlucoseModel {
         glucoseSnapshotChanged()
     }
 
-    public func signInGlooko(_ credentials: Credentials) {
-        try? glookoCredentialStore.saveCredentials(credentials)
-        isGlookoSignedIn = true
-        insulinSyncError = nil
-        lastDoseFetch = nil
-        Task { await refreshDoses() }
-    }
-
-    public func signOutGlooko() {
-        try? glookoCredentialStore.clearCredentials()
-        isGlookoSignedIn = glookoCredentials() != nil
-        insulinSyncError = nil
-        lastDoseFetch = nil
-    }
 
     @discardableResult
     public func loadConnections() async throws -> [Connection] {
@@ -411,7 +384,7 @@ open class GlucoseModel {
         Task { await engine.stop() }
     }
 
-    /// Background refreshes skip Glooko, Meal Plans and Sync: the widget shows none of them, and the task budget is tight.
+    /// Background refreshes skip Meal Plans and Sync: the widget shows none of them, and the task budget is tight.
     /// A call made while a poll is running waits for that poll, so one Reading is fetched and alerted on once.
     @discardableResult
     public func pollOnce(includingInsulin: Bool = true) async -> PollOutcome {
@@ -437,7 +410,6 @@ open class GlucoseModel {
         if includingInsulin, case .success = outcome { sync.pollSucceeded() }
         await alerter?.evaluate(latest: latest, sensorActivation: sensorActivation, forecast: forecast, now: now)
         if includingInsulin {
-            Task { await refreshDosesIfDue() }
             refreshTherapyEstimateIfDue()
         }
         return outcome
@@ -468,30 +440,6 @@ open class GlucoseModel {
             if case LibreLinkUpError.rateLimited = error { return .rateLimited }
             return .transientFailure
         }
-    }
-
-    /// Doses only change when the pen is scanned or an entry is typed, and Glooko's CGM
-    /// stream lags the sensor by hours, so Glooko is polled far less often than the sensor.
-    private func refreshDosesIfDue() async {
-        guard glookoCredentials() != nil else { return }
-        if let lastDoseFetch, now.timeIntervalSince(lastDoseFetch) < doseRefreshInterval { return }
-        await refreshDoses()
-    }
-
-    private func refreshDoses() async {
-        guard let credentials = glookoCredentials(), !isSyncingGlooko else { return }
-        isSyncingGlooko = true
-        lastDoseFetch = Date()
-        do {
-            try await syncGlookoHistory(client: glookoClient, store: historyStore, credentials: credentials)
-            insulinSyncError = nil
-        } catch {
-            logDiagnostic("glooko", error)
-            insulinSyncError = error.sugarbarMessage
-        }
-        isSyncingGlooko = false
-        historyRevision += 1
-        refreshForecast()
     }
 
     private func refreshForecast() {
@@ -529,10 +477,6 @@ open class GlucoseModel {
 
     private func libreCredentials() -> Credentials? {
         Self.credentials(in: credentialStore, service: "LIBRE")
-    }
-
-    private func glookoCredentials() -> Credentials? {
-        Self.credentials(in: glookoCredentialStore, service: "GLOOKO")
     }
 
     private static func credentials(in store: CredentialStore, service: String) -> Credentials? {

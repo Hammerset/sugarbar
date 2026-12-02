@@ -32,7 +32,6 @@ private struct NoCredentials: CredentialStore {
             storageGate: gate,
             alerter: nil,
             credentialStore: NoCredentials(),
-            glookoCredentialStore: NoCredentials(),
             graphSnapshotStore: UserDefaultsGraphSnapshotStore(defaults: defaults),
             forecastLog: FileForecastLogStore(directory: directory.appending(path: "forecasts")),
             syncSettings: SyncSettingsStore(defaults: defaults, tokenStore: NoCredentials()),

@@ -53,7 +53,7 @@ struct TrendsView: View {
                         meals: model.chartMeals(window: window),
                         upcomingMeals: upcomingMealPlans(model.meals, now: model.now),
                         thresholds: thresholds,
-                        showsInsulin: model.isGlookoSignedIn || !model.chartDoses(window: window).isEmpty,
+                        showsInsulin: !model.chartDoses(window: window).isEmpty,
                         suggestions: model.therapySuggestions,
                         onAccept: model.acceptSuggestion,
                         onDismiss: model.dismissSuggestion,
@@ -136,7 +136,7 @@ struct TrendsView: View {
             settings: model.settings,
             meals: model.meals,
             now: model.now,
-            syncErrors: [model.insulinSyncError.map { "Glooko: \($0)" }, model.healthKitError].compactMap { $0 }
+            syncErrors: [model.healthKitError].compactMap { $0 }
         )
     }
 

@@ -167,6 +167,4 @@ public func formatUnits(_ units: Double) -> String {
     units == units.rounded() ? String(format: "%.0f", units) : String(format: "%.1f", units)
 }
 
-public let glookoKeychainServicePrefix = "no.ignite.sugarbar.glooko"
-public let doseRefreshInterval: TimeInterval = 5 * 60
 public let doseLookback: TimeInterval = 24 * 3600
