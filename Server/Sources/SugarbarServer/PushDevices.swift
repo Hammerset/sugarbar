@@ -22,6 +22,8 @@ struct PushTestResponse: ResponseEncodable {
 
 struct RemovedResponse: ResponseEncodable { let removed: Int }
 
+struct ServerAlertStatusResponse: ResponseEncodable { let status: JSONValue? }
+
 /// Device tokens are per device, so they have their own endpoint rather than synced records, which every device pulls.
 enum PushDevices {
     static func register(request: Request, context: AppContext, db: PostgresClient) async throws -> HealthResponse {
@@ -33,7 +35,7 @@ enum PushDevices {
             INSERT INTO push_devices (account_id, token, environment, platform)
             VALUES (\(accountId), \(device.token.lowercased()), \(device.environment.rawValue), \(device.platform.rawValue))
             ON CONFLICT (account_id, token) DO UPDATE
-            SET environment = excluded.environment, platform = excluded.platform, updated_at = now(), last_error = NULL
+            SET environment = excluded.environment, platform = excluded.platform, updated_at = now()
             """,
             logger: context.logger
         )
@@ -80,6 +82,36 @@ enum PushDevices {
             devices.append(PushDevice(token: token, environment: environment, platform: platform))
         }
         return devices
+    }
+
+    struct Health: Equatable, Sendable {
+        var reference: String
+        /// Why the last push to this device failed; nil once one gets through.
+        var lastError: String?
+    }
+
+    static func health(accountId: Int64, db: PostgresClient, logger: Logger) async throws -> [Health] {
+        var devices: [Health] = []
+        for try await (token, lastError) in try await db.query(
+            "SELECT token, last_error FROM push_devices WHERE account_id = \(accountId)", logger: logger
+        ).decode((String, String?).self) {
+            devices.append(Health(reference: String(Tokens.hash(token).prefix(16)), lastError: lastError))
+        }
+        return devices
+    }
+
+    static func status(context: AppContext, db: PostgresClient) async throws -> ServerAlertStatusResponse {
+        let accountId = try context.accountId
+        for try await payload in try await db.query(
+            """
+            SELECT payload::text FROM records
+            WHERE account_id = \(accountId) AND kind = \(ServerAlerts.statusKind) AND id = 'status' AND NOT deleted
+            """,
+            logger: context.logger
+        ).decode(String.self) {
+            return ServerAlertStatusResponse(status: try JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8)))
+        }
+        return ServerAlertStatusResponse(status: nil)
     }
 
     static func record(_ result: PushResult, for device: PushDevice, accountId: Int64, db: PostgresClient, logger: Logger) async throws {

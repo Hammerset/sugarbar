@@ -103,6 +103,7 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     let sender: PushSender? = try configuration.apns.map { try APNsClient(configuration: $0, http: pushHTTP) }
     authenticated.post("push/devices") { request, context in try await PushDevices.register(request: request, context: context, db: db) }
     authenticated.delete("push/devices/:token") { request, context in try await PushDevices.remove(request: request, context: context, db: db) }
+    authenticated.get("push/status") { _, context in try await PushDevices.status(context: context, db: db) }
     authenticated.post("push/test") { _, context in try await PushDevices.test(context: context, db: db, sender: sender) }
 
     let limits = RateLimits(db: db)

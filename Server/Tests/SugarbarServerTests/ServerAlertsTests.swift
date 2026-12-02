@@ -113,17 +113,24 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
         }
     }
 
-    @Test func anAlertNoDeviceTookIsSentAgainOnTheNextRun() async throws {
+    @Test func anAlertNoDeviceTookIsSentAgainAndTheStatusSaysPushIsFailingUntilOneGetsThrough() async throws {
         try await withAlerts { h in
             h.glucose.set(3.2)
-            h.push.answer(.failed("HTTP 503"))
+            h.push.answer(.failed("InvalidProviderToken"))
             try await h.run()
+            let failing = try await h.client.decode(StatusReply.self, .get, "/v1/push/status", token: h.token).status?.objectValue
+            #expect(failing?["state"] == .string("failing"))
+            #expect(failing?["devices"] == .array([]))
+
             h.push.answer(.delivered)
             h.clock.advance(60)
             try await h.run()
             h.clock.advance(60)
             try await h.run()
             #expect(h.push.sent.map(\.title) == ["Low: 3.2 →", "Low: 3.2 →"])
+            let recovered = try await h.client.decode(StatusReply.self, .get, "/v1/push/status", token: h.token).status?.objectValue
+            #expect(recovered?["state"] == .string("ok"))
+            #expect(recovered?["devices"] == .array([.string(String(Tokens.hash(h.device).prefix(16)))]))
         }
     }
 
@@ -174,6 +181,8 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
 }
 
 struct RemovedReply: Decodable { let removed: Int }
+
+struct StatusReply: Decodable { let status: JSONValue? }
 
 extension JSONValue {
     var objectValue: [String: JSONValue]? {

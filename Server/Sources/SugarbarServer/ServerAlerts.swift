@@ -112,11 +112,16 @@ actor ServerAlerts: Service {
             await fetch(accountId: accountId, login: login, row: &row, now: date)
         }
         let devices = try await PushDevices.devices(accountId: accountId, db: db, logger: logger)
+        var results: [(PushResult, PushDevice)] = []
         if let sender, !devices.isEmpty {
-            row.state = try await evaluate(accountId: accountId, row: row, devices: devices, sender: sender, now: date)
+            (row.state, results) = try await evaluate(accountId: accountId, row: row, devices: devices, sender: sender, now: date)
         }
+        // Saved first: a database error while recording results must not resend a push that went out.
         try await save(accountId, row)
-        try await publishStatus(accountId: accountId, row: &row, devices: devices, now: date)
+        for (result, device) in results {
+            try await PushDevices.record(result, for: device, accountId: accountId, db: db, logger: logger)
+        }
+        try await publishStatus(accountId: accountId, row: &row, now: date)
     }
 
     private func fetch(accountId: Int64, login: LibreCredentials, row: inout Row, now: Date) async {
@@ -150,7 +155,9 @@ actor ServerAlerts: Service {
         }
     }
 
-    private func evaluate(accountId: Int64, row: Row, devices: [PushDevice], sender: PushSender, now: Date) async throws -> AlertState {
+    private func evaluate(
+        accountId: Int64, row: Row, devices: [PushDevice], sender: PushSender, now: Date
+    ) async throws -> (AlertState, [(PushResult, PushDevice)]) {
         let data = AccountData(db: db, accountId: accountId, logger: logger)
         let settings = try await data.settings()
         // Stored times are whole seconds, and LibreLinkUp's clock may run a little ahead of ours.
@@ -167,17 +174,18 @@ actor ServerAlerts: Service {
             now: now
         )
         var undelivered: Set<String> = []
+        var results: [(PushResult, PushDevice)] = []
         for notification in decision.notifications {
             let message = Self.message(for: notification, criticalAlerts: criticalAlerts)
             var delivered = false
             for device in devices {
                 let result = await sender.send(message, to: device)
-                try await PushDevices.record(result, for: device, accountId: accountId, db: db, logger: logger)
+                results.append((result, device))
                 if result == .delivered { delivered = true }
             }
             if !delivered { undelivered.insert(notification.family) }
         }
-        return Self.settled(decision, previous: row.state, undelivered: undelivered)
+        return (Self.settled(decision, previous: row.state, undelivered: undelivered), results)
     }
 
     /// A notification no device took is not counted as sent, so the next run tries it again.
@@ -203,16 +211,27 @@ actor ServerAlerts: Service {
 
     // MARK: Status for the apps
 
-    private func status(_ row: Row, now: Date) -> (state: String, message: String?) {
-        if sender == nil { return ("noPush", "Push is not set up on the server") }
-        if let lastGraphAt = row.lastGraphAt, now.timeIntervalSince(lastGraphAt) < Self.failingAfter { return ("ok", nil) }
-        if row.lastError == Self.signInFailed { return ("signInFailed", row.lastError) }
-        return ("failing", row.lastError ?? "No glucose from LibreLinkUp yet")
+    /// Only devices whose last push got through are listed, so a device Apple stopped accepting alerts on its own.
+    static func status(
+        _ row: Row, devices: [PushDevices.Health], hasSender: Bool, now: Date
+    ) -> (state: String, message: String?, devices: [String]) {
+        let reachable = devices.filter { $0.lastError == nil }.map(\.reference).sorted()
+        if !hasSender { return ("noPush", "Push is not set up on the server", []) }
+        guard let lastGraphAt = row.lastGraphAt, now.timeIntervalSince(lastGraphAt) < failingAfter else {
+            if row.lastError == signInFailed { return ("signInFailed", row.lastError, reachable) }
+            return ("failing", row.lastError ?? "No glucose from LibreLinkUp yet", reachable)
+        }
+        if let failed = devices.first(where: { $0.lastError != nil }), reachable.isEmpty {
+            return ("failing", "Pushes are not getting through: \(failed.lastError ?? "")", [])
+        }
+        return ("ok", nil, reachable)
     }
 
-    private func publishStatus(accountId: Int64, row: inout Row, devices: [PushDevice], now: Date) async throws {
-        let status = status(row, now: now)
-        let references = devices.map(\.reference).sorted()
+    private func publishStatus(accountId: Int64, row: inout Row, now: Date) async throws {
+        let status = Self.status(
+            row, devices: try await PushDevices.health(accountId: accountId, db: db, logger: logger), hasSender: sender != nil, now: now
+        )
+        let references = status.devices
         var fingerprintPayload: [String: JSONValue] = ["state": .string(status.state), "devices": .array(references.map(JSONValue.string))]
         if let message = status.message { fingerprintPayload["message"] = .string(message) }
         let fingerprint = GlookoItems.fingerprint(fingerprintPayload)

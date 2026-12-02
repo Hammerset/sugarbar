@@ -30,11 +30,16 @@ public struct ServerAlertStatus: Codable, Equatable, Sendable {
     }()
 }
 
-/// Whether this device leaves Alerts to the server's pushes. In the background the app cannot
-/// sync, so the last word from the server stands; while open, it must be recent, or the app alerts itself.
-public func serverOwnsAlerts(_ status: ServerAlertStatus?, deviceReference: String?, isInForeground: Bool, now: Date) -> Bool {
-    guard let status, status.isPushing, let deviceReference, status.devices.contains(deviceReference) else { return false }
-    guard isInForeground else { return true }
-    guard let checked = status.checkedDate else { return false }
+/// Whether this device leaves Alerts to the server's pushes: only while the server recently said it reaches this device.
+public func serverOwnsAlerts(_ status: ServerAlertStatus?, deviceReference: String?, now: Date) -> Bool {
+    guard let status, status.isPushing, let deviceReference, status.devices.contains(deviceReference),
+          let checked = status.checkedDate else { return false }
     return now.timeIntervalSince(checked) < ServerAlertStatus.maximumAge
+}
+
+/// The more recently checked of two copies of the status, one synced and one fetched directly.
+public func newestServerAlertStatus(_ a: ServerAlertStatus?, _ b: ServerAlertStatus?) -> ServerAlertStatus? {
+    guard let a else { return b }
+    guard let b else { return a }
+    return (b.checkedDate ?? .distantPast) > (a.checkedDate ?? .distantPast) ? b : a
 }

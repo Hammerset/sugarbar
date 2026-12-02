@@ -200,7 +200,7 @@ _Avoid_: initial import, onboarding.
 - A **Reading**'s **Staleness** is independent of its value — a fresh-looking number can still be stale.
 - A **Sensor State** can exist with no current **Reading** (e.g. warm-up).
 - An **Alert** belongs to a family (low, high, heading low, heading high, falling fast). Each family debounces on its own: one alert on entering, one more on escalation, then one per repeat interval; leaving the family resets it.
-- One device posts each **Alert** once. An iPhone registered for **Server Alerts** posts none of its own while the server's synced status says it is pushing to that iPhone; while the app is open that status must also be less than 20 minutes old, otherwise (server down, its LibreLinkUp login failing, the token dropped) the iPhone alerts on its own again. The Mac never registers for push and always alerts on its own.
+- One device posts each **Alert** once. An iPhone registered for **Server Alerts** posts none of its own while the server's status says its last push to that iPhone got through and is less than 20 minutes old; otherwise (server down, its LibreLinkUp login failing, pushes rejected, the token dropped) the iPhone alerts on its own again. Before deciding it asks the server for that status when its copy is more than 5 minutes old, since a background poll does not sync. The Mac never registers for push and always alerts on its own.
 - A **Dose** is independent of any **Reading**; the graph overlays Doses on Readings by time only.
 - Doses are only as fresh as the last **Pen** sync — there is no Staleness notion for them.
 - A **Meal** is independent of any **Reading** or **Dose**; the graph overlays all three by time only.

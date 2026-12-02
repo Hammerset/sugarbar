@@ -42,16 +42,16 @@ struct AlertSettingsView: View {
 
     private var serverAlertsText: String {
         guard model.sync.isEnabled else { return "Turn on Sync to get alerts from the server while the app is closed." }
-        guard let status = model.sync.serverAlerts else { return "The server has not reported on alerts yet." }
+        guard let status = model.serverAlerts else { return "The server has not reported on alerts yet." }
         guard let reference = PushRegistration.reference, status.devices.contains(reference) else {
             return "This iPhone is not registered with the server for alerts yet. Allow notifications and open the app again."
         }
-        if serverOwnsAlerts(status, deviceReference: reference, isInForeground: true, now: Date()) {
+        if serverOwnsAlerts(status, deviceReference: reference, now: Date()) {
             let checked = status.checkedDate.map { " Last checked \($0.formatted(date: .omitted, time: .shortened))." } ?? ""
             return "The server sends this iPhone's alerts, also while the app is closed.\(checked)"
         }
         let reason = status.message ?? "it has not checked in recently"
-        return "The server cannot send alerts right now: \(reason). This iPhone alerts on its own while the app is open."
+        return "The server cannot send alerts right now: \(reason). This iPhone alerts on its own, which iOS only lets it do reliably while the app is open."
     }
 
     private func sendTest() async {

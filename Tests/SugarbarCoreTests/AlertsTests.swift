@@ -283,12 +283,11 @@ import Testing
     let status = try JSONDecoder().decode(ServerAlertStatus.self, from: payload)
     let checked = Date(timeIntervalSince1970: 1_796_180_400.123)
 
-    #expect(serverOwnsAlerts(status, deviceReference: "0123456789abcdef", isInForeground: true, now: checked.addingTimeInterval(19 * 60)))
-    #expect(!serverOwnsAlerts(status, deviceReference: "0123456789abcdef", isInForeground: true, now: checked.addingTimeInterval(21 * 60)))
-    #expect(serverOwnsAlerts(status, deviceReference: "0123456789abcdef", isInForeground: false, now: checked.addingTimeInterval(3 * 3600)))
-    #expect(!serverOwnsAlerts(status, deviceReference: "fedcba9876543210", isInForeground: false, now: checked))
+    #expect(serverOwnsAlerts(status, deviceReference: "0123456789abcdef", now: checked.addingTimeInterval(19 * 60)))
+    #expect(!serverOwnsAlerts(status, deviceReference: "0123456789abcdef", now: checked.addingTimeInterval(21 * 60)))
+    #expect(!serverOwnsAlerts(status, deviceReference: "fedcba9876543210", now: checked))
 
     var failing = status
     failing.state = "failing"
-    #expect(!serverOwnsAlerts(failing, deviceReference: "0123456789abcdef", isInForeground: false, now: checked))
+    #expect(!serverOwnsAlerts(failing, deviceReference: "0123456789abcdef", now: checked))
 }

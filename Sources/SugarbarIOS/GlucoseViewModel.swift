@@ -42,12 +42,31 @@ final class GlucoseViewModel: GlucoseModel {
             alerter: alerter
         )
         alerter.defersToServer = { [weak self] in
-            serverOwnsAlerts(
-                self?.sync.serverAlerts,
-                deviceReference: PushRegistration.reference,
-                isInForeground: UIApplication.shared.applicationState == .active,
-                now: Date()
-            )
+            serverOwnsAlerts(self?.serverAlerts, deviceReference: PushRegistration.reference, now: Date())
+        }
+    }
+
+    /// Fetched directly before alerting: a background poll never syncs, and right after opening the synced copy is stale.
+    private var fetchedServerAlerts: ServerAlertStatus?
+    private var lastStatusFetch: Date?
+
+    var serverAlerts: ServerAlertStatus? { newestServerAlertStatus(sync.serverAlerts, fetchedServerAlerts) }
+
+    override func prepareAlerts() async {
+        guard PushRegistration.reference != nil, let configuration = SyncSettingsStore().configuration() else { return }
+        let now = Date()
+        if let checked = serverAlerts?.checkedDate, now.timeIntervalSince(checked) < 5 * 60 { return }
+        // The server refreshes an unchanged status only every 10 minutes, so asking every poll would mostly get the same one.
+        if let lastStatusFetch, now.timeIntervalSince(lastStatusFetch) < 5 * 60 { return }
+        lastStatusFetch = now
+        let client = SyncClient(configuration: configuration, transport: URLSessionTransport())
+        let fetch = Task { try await client.serverAlertStatus() }
+        let timeout = Task { try await Task.sleep(for: .seconds(8)); fetch.cancel() }
+        defer { timeout.cancel() }
+        do {
+            fetchedServerAlerts = newestServerAlertStatus(fetchedServerAlerts, try await fetch.value)
+        } catch {
+            logDiagnostic("serverAlertStatus", error)
         }
     }
 
