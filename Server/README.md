@@ -258,7 +258,7 @@ gcloud secrets versions add sugarbar-glooko-credentials --data-file=/tmp/glooko.
 ### Cost guardrails
 
 - The billing account has a €1 budget with alerts at 50% and 100%.
-- Free allowances in use: Cloud Run 180,000 vCPU-s, 360,000 GiB-s and 2M requests a month (this load is about 30,000 vCPU-s and 60,000 requests); Artifact Registry 0.5 GB; Secret Manager 6 secret versions and 10,000 accesses (3 versions; accesses only at instance start); Cloud Scheduler 3 jobs (1 used); Cloud Build 2,500 minutes a month on the default machine (a build takes about 20). Supabase Free: 500 MB database (about 15 MB used), 5 GB egress.
+- Free allowances in use: Cloud Run 180,000 vCPU-s, 360,000 GiB-s and 2M requests a month (this load is about 30,000 vCPU-s and 60,000 requests); Artifact Registry 0.5 GB (3 server images of about 65 MB each on a shared 30 MB base, plus the 155 MB `swift-deps` cache: about 380 MB); Secret Manager 6 secret versions and 10,000 accesses (4 versions, one of them the GitHub connection's token; accesses only at instance start); Cloud Scheduler 3 jobs (1 used); Cloud Build 2,500 minutes a month on the default machine (a build takes about 6, or about 23 when the dependencies change). Supabase Free: 500 MB database (about 15 MB used), 5 GB egress.
 - Keep request-based billing (`--cpu-throttling`) and `--min-instances 0`. Instance-based billing or a warm instance would run around the clock and leave the free tier.
 - Egress from Europe is not in Cloud Run's free 1 GB (North America only); at this volume it is cents.
 - Supabase Free pauses a project after a week without requests and has no backups; the Glooko job keeps it awake, and the Mac's backup agent (below) takes the daily dump.
