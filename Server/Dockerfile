@@ -12,10 +12,12 @@ RUN for d in Sources/SugarbarCore Sources/SugarbarUI Server/Sources/SugarbarServ
     && mkdir -p Server/Sources/sugarbar-server && touch Server/Sources/sugarbar-server/main.swift
 WORKDIR /build/Server
 RUN swift build -c release --product sugarbar-server --static-swift-stdlib \
-    && rm -rf .build/repositories .build/out/Products/*/sugarbar-server
+    && rm -rf .build/repositories .build/out/Products/*/sugarbar-server \
+    && tar --format=posix -cf /deps.tar .build
 
+# A tarball because image layers keep only whole-second mtimes, which makes SwiftPM rebuild everything.
 FROM scratch AS deps
-COPY --from=deps-build /build/Server/.build /.build
+COPY --from=deps-build /deps.tar /deps.tar
 
 FROM ${DEPS_IMAGE} AS cached-deps
 
@@ -26,7 +28,7 @@ COPY Sources ./Sources
 COPY Tests ./Tests
 WORKDIR /build/Server
 COPY Server/Package.swift Server/Package.resolved ./
-COPY --from=cached-deps /.build ./.build
+RUN --mount=type=bind,from=cached-deps,source=/deps.tar,target=/tmp/deps.tar tar -xf /tmp/deps.tar
 COPY Server/Sources ./Sources
 COPY Server/Tests ./Tests
 RUN swift build -c release --product sugarbar-server --static-swift-stdlib \
