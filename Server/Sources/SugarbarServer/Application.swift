@@ -75,6 +75,7 @@ private func apnsConfiguration(_ environment: [String: String]) throws -> APNsCo
     }
     var apns = APNsConfiguration(keyId: keyId, teamId: teamId, topic: environment["APNS_TOPIC"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.sugarbar.Sugarbar", privateKeyPEM: pem)
     apns.criticalAlerts = environment["APNS_CRITICAL_ALERTS"] == "1"
+    apns.host = environment["APNS_HOST"].flatMap { $0.isEmpty ? nil : $0 }
     return apns
 }
 

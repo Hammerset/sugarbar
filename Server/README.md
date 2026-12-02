@@ -47,6 +47,7 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 | `APNS_KEY_FILE` | unset | The APNs auth key (`.p8`). Without it Alerts are evaluated but not pushed, and the apps keep alerting on their own. |
 | `APNS_KEY_ID`, `APNS_TEAM_ID` | required with `APNS_KEY_FILE` | The key's id and the Apple developer team id. |
 | `APNS_TOPIC` | `com.sugarbar.Sugarbar` | The iPhone app's bundle id. |
+| `APNS_HOST` | per token | Sends every push to this host. Set `api.sandbox.push.apple.com` for a sandbox-only key; unset, each token goes to the sandbox or production host by the environment its app registered. |
 | `APNS_CRITICAL_ALERTS` | unset | `1` sends urgent lows as Critical Alerts. Only once Apple has granted the app that entitlement; until then they go out time-sensitive. |
 | `GLOOKO_SIGN_IN_URL` | `https://my.glooko.com/users/sign_in?locale=en-GB` | Only for pointing the bridge at a fake Glooko in tests. |
 
@@ -238,7 +239,7 @@ The production server runs on **Google Cloud Run** in `europe-north1` (Finland) 
 | Image | Artifact Registry `europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server`, tagged with the commit | Built by Cloud Build from `Server/cloudbuild.yaml`; the cleanup policy keeps the 3 newest images. `sugarbar/swift-deps` holds the compiled Swift packages that builds reuse. |
 | Deploys | Cloud Build trigger `sugarbar-server-main` (region `europe-north1`, GitHub connection `sugarbar-github`), runs as `sugarbar-deploy` | Fires on pushes to `main` that touch the server; see below. |
 | Database | Supabase project `sugarbar` (org Sugarbar), session pooler `aws-0-eu-north-1.pooler.supabase.com:5432` | TLS verified against the Supabase root CA shipped in the image. The `anon` and `authenticated` roles have no rights in `public`, so Supabase's Data API cannot read the tables. |
-| Secrets | Secret Manager, region `europe-north1` | `sugarbar-database-url`, `sugarbar-glooko-trigger`, `sugarbar-glooko-credentials`, `sugarbar-libre-credentials`, `sugarbar-apns-key`. Readable by the runtime service account `sugarbar-run` only. |
+| Secrets | Secret Manager, region `europe-north1` | `sugarbar-database-url`, `sugarbar-glooko-trigger`, `sugarbar-glooko-credentials`, `sugarbar-libre-credentials`, `sugarbar-apns-key`, `sugarbar-apns-key-id`. Readable by the runtime service account `sugarbar-run` only. |
 | Glooko bridge | Cloud Scheduler job `sugarbar-glooko` in `europe-west1` (Scheduler has no `europe-north1`), every 5 minutes | `POST /internal/glooko/run` with the trigger secret runs one bridge cycle; no retries, so two cycles never overlap. |
 | Alerts | Cloud Scheduler job `sugarbar-alerts` in `europe-west1`, every minute | `POST /internal/alerts/run` with the same trigger secret: one LibreLinkUp poll and Alert run per account. |
 
@@ -265,8 +266,8 @@ gcloud run deploy sugarbar-server --region europe-north1 \
   --image europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server:$(git rev-parse --short HEAD) \
   --service-account sugarbar-run@sugarbar-hammerset.iam.gserviceaccount.com --allow-unauthenticated \
   --min-instances 0 --max-instances 2 --concurrency 20 --cpu 1 --memory 512Mi --timeout 120 --cpu-throttling \
-  --set-env-vars PUBLIC_URL=https://sugarbar-server-486902256155.europe-north1.run.app,MCP_ACCOUNT_TOKENS=allow,TZ=Europe/Oslo,GLOOKO_CREDENTIALS_FILE=/secrets/glooko/credentials.json,LIBRE_CREDENTIALS_FILE=/secrets/libre/credentials.json,APNS_KEY_FILE=/secrets/apns/key.p8,APNS_KEY_ID=<key id>,APNS_TEAM_ID=LFS5XF8RYC \
-  --set-secrets DATABASE_URL=sugarbar-database-url:latest,GLOOKO_TRIGGER_SECRET=sugarbar-glooko-trigger:latest,/secrets/glooko/credentials.json=sugarbar-glooko-credentials:1,/secrets/libre/credentials.json=sugarbar-libre-credentials:1,/secrets/apns/key.p8=sugarbar-apns-key:1
+  --set-env-vars PUBLIC_URL=https://sugarbar-server-486902256155.europe-north1.run.app,MCP_ACCOUNT_TOKENS=allow,TZ=Europe/Oslo,GLOOKO_CREDENTIALS_FILE=/secrets/glooko/credentials.json,LIBRE_CREDENTIALS_FILE=/secrets/libre/credentials.json,APNS_KEY_FILE=/secrets/apns/key.p8,APNS_TEAM_ID=LFS5XF8RYC,APNS_HOST=api.sandbox.push.apple.com \
+  --set-secrets DATABASE_URL=sugarbar-database-url:latest,GLOOKO_TRIGGER_SECRET=sugarbar-glooko-trigger:latest,/secrets/glooko/credentials.json=sugarbar-glooko-credentials:1,/secrets/libre/credentials.json=sugarbar-libre-credentials:1,/secrets/apns/key.p8=sugarbar-apns-key:1,APNS_KEY_ID=sugarbar-apns-key-id:1
 ```
 
 `.gcloudignore` uploads only what the image needs. Migrations run when an instance starts. Env secrets are read once per instance start; the Glooko file is pinned to a version number so it is not fetched again on every read, so after `gcloud secrets versions add` deploy again with the new number.
@@ -278,7 +279,7 @@ security find-generic-password -s sugarbar-glooko -w | GLOOKO_CREDENTIALS_FILE=/
 gcloud secrets versions add sugarbar-glooko-credentials --data-file=/tmp/glooko.json && rm /tmp/glooko.json
 ```
 
-**LibreLinkUp login and APNs key** go the same way: `set-librelinkup` against a local `LIBRE_CREDENTIALS_FILE`, then `gcloud secrets versions add sugarbar-libre-credentials --data-file=…` and remove the local file; the `.p8` with `gcloud secrets versions add sugarbar-apns-key --data-file=AuthKey_….p8`. Both are pinned by version number like the Glooko file. The alert job:
+**LibreLinkUp login and APNs key** go the same way: `set-librelinkup` against a local `LIBRE_CREDENTIALS_FILE`, then `gcloud secrets versions add sugarbar-libre-credentials --data-file=…` and remove the local file; the `.p8` with `gcloud secrets versions add sugarbar-apns-key --data-file=AuthKey_….p8` and its Key ID (from the file name) into `sugarbar-apns-key-id`. A key restricted to the sandbox also needs `APNS_HOST=api.sandbox.push.apple.com`; drop it when a production key replaces it. Both are pinned by version number like the Glooko file. The alert job:
 
 ```sh
 gcloud scheduler jobs create http sugarbar-alerts --location europe-west1 --schedule '* * * * *' \

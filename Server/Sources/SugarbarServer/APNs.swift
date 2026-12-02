@@ -13,6 +13,8 @@ public struct APNsConfiguration: Sendable {
     public var privateKeyPEM: String
     /// Urgent lows as Critical Alerts; only once Apple has granted the app the entitlement.
     public var criticalAlerts = false
+    /// Sends every push here instead of choosing by each token's environment; a sandbox-only key needs `api.sandbox.push.apple.com`.
+    public var host: String?
 
     public init(keyId: String, teamId: String, topic: String, privateKeyPEM: String) {
         self.keyId = keyId
@@ -70,7 +72,7 @@ final class APNsClient: PushSender {
     }
 
     func send(_ message: PushMessage, to device: PushDevice) async -> PushResult {
-        let host = device.environment == .production ? "api.push.apple.com" : "api.sandbox.push.apple.com"
+        let host = configuration.host ?? (device.environment == .production ? "api.push.apple.com" : "api.sandbox.push.apple.com")
         var request = HTTPClientRequest(url: "https://\(host)/3/device/\(device.token)")
         request.method = .POST
         do {
