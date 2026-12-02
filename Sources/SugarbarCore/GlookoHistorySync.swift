@@ -1,16 +1,16 @@
 import Foundation
 
 public let glookoBackfillSpan: TimeInterval = 90 * 86400
-let glookoChunkSpan: TimeInterval = 7 * 86400
+public let glookoChunkSpan: TimeInterval = 7 * 86400
 /// Once a day the sync re-reads this far back, so edits made in Glooko later (a pen dose marked as
 /// priming, a deleted entry) reach History.
 public let glookoRereadSpan: TimeInterval = 14 * 86400
 public let glookoRereadInterval: TimeInterval = 86400
 /// Removal stays clear of the oldest edge, in case Glooko treats its start bound as exclusive.
-let glookoRemovalMargin: TimeInterval = 60
+public let glookoRemovalMargin: TimeInterval = 60
 
 /// Always re-reads `lookback`, because a Pen can sync Doses hours after they were given.
-func glookoSyncWindows(cursor: Date?, now: Date, lookback: TimeInterval = doseLookback) -> [ClosedRange<Date>] {
+public func glookoSyncWindows(cursor: Date?, now: Date, lookback: TimeInterval = doseLookback) -> [ClosedRange<Date>] {
     let earliest = now.addingTimeInterval(-glookoBackfillSpan)
     let resume = cursor.map { $0.addingTimeInterval(-3600) } ?? earliest
     var start = max(earliest, min(resume, now.addingTimeInterval(-lookback)))

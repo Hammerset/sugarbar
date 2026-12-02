@@ -157,6 +157,11 @@ enum Migrations {
             )
             """,
         ]),
+        (7, [
+            "ALTER TABLE glooko_state ADD COLUMN history_cursor timestamptz",
+            "ALTER TABLE glooko_state ADD COLUMN history_reread_at timestamptz",
+            "ALTER TABLE glooko_state ADD COLUMN history_zone text",
+        ]),
     ]
 
     /// Applies pending migrations in one transaction; the advisory lock lets several

@@ -50,9 +50,13 @@ struct GlookoFeedCursor: Equatable, Sendable {
 
 struct GlookoFood: Decodable, Equatable, Sendable {
     let guid: String
+    let mealGuid: String?
     let timestamp: String?
     let name: String?
     let carbs: Double?
+    let fat: Double?
+    let protein: Double?
+    let calories: Double?
     let softDeleted: Bool?
     let updatedAt: String?
 }
@@ -163,6 +167,27 @@ actor GlookoClient {
                 return GlookoGraphInsulin(bolus: series.gkInsulinBolus ?? [], basal: series.gkInsulinBasal ?? [])
             } catch {
                 throw GlookoError.unexpected("the insulin graph did not decode")
+            }
+        }
+    }
+
+    /// Pen and Glooko-app Doses with CGM Readings, read the way the apps did. `from`/`to` are Glooko wall-clock strings.
+    func graphHistory(from: String, to: String, timeZone: TimeZone) async throws -> GlookoHistory {
+        try await withSession { session in
+            let response = try await self.api(session, method: .GET, path: "api/v3/graph/data", query: [
+                ("patient", session.patientId),
+                ("startDate", from),
+                ("endDate", to),
+                ("locale", "en-GB"),
+                ("insulinTooltips", "true"),
+                ("filterBgReadings", "true"),
+                ("splitByDay", "false"),
+            ] + (glookoInsulinSeries + glookoCGMSeries).map { ("series[]", $0) })
+            guard (200...299).contains(response.status) else { throw Self.error(for: response.status) }
+            do {
+                return try decodeGlookoHistory(response.body, timeZone: timeZone)
+            } catch {
+                throw GlookoError.unexpected("the history graph did not decode")
             }
         }
     }

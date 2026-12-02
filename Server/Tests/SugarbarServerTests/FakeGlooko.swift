@@ -12,7 +12,15 @@ actor FakeGlooko {
 
     var foods: [String: [String: JSONValue]] = [:]
     var insulins: [String: [String: JSONValue]] = [:]
+    var meals: [String: [String: JSONValue]] = [:]
     var penDoses: [(kind: String, timestamp: String, units: Double)] = []
+    /// CGM points in mg/dL x 100, as the graph sends them.
+    var cgm: [(timestamp: String, value: Double)] = []
+    /// The order of writes, as "collection/guid".
+    private(set) var writeLog: [String] = []
+    /// This many graph reads answer 500 before it works again.
+    var graphFailures = 0
+    private(set) var graphReads = 0
     private(set) var signIns = 0
     private(set) var puts = 0
     private var sessions: Set<String> = []
@@ -78,7 +86,24 @@ actor FakeGlooko {
         "meterGuid", "cgmDeviceGuid", "pumpGuid", "insulinPenGuid", "medicationGuid", "softDeleted", "updatedAt", "syncTimestamp",
     ]
 
+    /// What the real `PUT /api/v2/meals` accepts.
+    static let mealFields: Set<String> = [
+        "guid", "timestamp", "name", "type", "image", "favoriteGuid", "contextTagGuids", "externalId", "softDeleted", "updatedAt",
+    ]
+
     fileprivate func write(collection: String, items: [JSONValue]) -> (status: Int, body: String) {
+        if collection == "meals" {
+            for item in items {
+                guard case .object(let fields) = item, let guid = fields["guid"]?.stringValue else { return (422, "{}") }
+                let unpermitted = fields.keys.filter { !Self.mealFields.contains($0) }.sorted()
+                guard unpermitted.isEmpty else {
+                    return (422, #"{"error":"found unpermitted parameters: \#(unpermitted.map { ":" + $0 }.joined(separator: ", "))"}"#)
+                }
+                meals[guid] = fields
+                writeLog.append("meals/\(guid)")
+            }
+            return (204, "")
+        }
         puts += 1
         if let writeOverride { return writeOverride }
         var accepted: [[String: JSONValue]] = []
@@ -99,6 +124,7 @@ actor FakeGlooko {
             accepted.append(fields)
         }
         for fields in accepted {
+            writeLog.append("\(collection)/\(fields["guid"]!.stringValue!)")
             if collection == "foods" { foods[fields["guid"]!.stringValue!] = fields } else { insulins[fields["guid"]!.stringValue!] = fields }
         }
         if failAfterNextWrite {
@@ -120,20 +146,34 @@ actor FakeGlooko {
         ])
     }
 
-    fileprivate func graph(from: String, to: String) -> JSONValue {
-        func entries(_ kind: String) -> JSONValue {
-            let manual = liveInsulins.filter { $0["insulinType"]?.stringValue == kind }.map { item -> JSONValue in
-                .object(["timestamp": item["timestamp"]!, "value": item["value"]!, "delivered": .bool(false), "deviceName": .null])
-            }
-            let pen = penDoses.filter { $0.kind == kind }.map { dose -> JSONValue in
-                .object(["timestamp": .string(dose.timestamp), "value": .double(dose.units), "delivered": .bool(true), "deviceName": .string("NovoPen 6")])
-            }
-            return .array((manual + pen).filter {
+    fileprivate func graph(from: String, to: String, series: [String]) -> JSONValue? {
+        graphReads += 1
+        if graphFailures > 0 {
+            graphFailures -= 1
+            return nil
+        }
+        func inRange(_ entries: [JSONValue]) -> JSONValue {
+            .array(entries.filter {
                 guard case .object(let fields) = $0, let timestamp = fields["timestamp"]?.stringValue else { return false }
                 return timestamp >= from && timestamp <= to
             })
         }
-        return .object(["series": .object(["gkInsulinBolus": entries("bolus"), "gkInsulinBasal": entries("basal")])])
+        func entries(_ kind: String) -> JSONValue {
+            let manual = liveInsulins.filter { $0["insulinType"]?.stringValue == kind }.map { item -> JSONValue in
+                .object(["name": item["name"] ?? .null, "timestamp": item["timestamp"]!, "value": item["value"]!, "delivered": .bool(false), "deviceName": .null])
+            }
+            let pen = penDoses.filter { $0.kind == kind }.map { dose -> JSONValue in
+                .object(["name": .string("Novorapid®"), "timestamp": .string(dose.timestamp), "value": .double(dose.units), "delivered": .bool(true), "deviceName": .string("NovoPen 6")])
+            }
+            return inRange(manual + pen)
+        }
+        var result: [String: JSONValue] = ["gkInsulinBolus": entries("bolus"), "gkInsulinBasal": entries("basal")]
+        if series.contains("cgmNormal") {
+            result["cgmNormal"] = inRange(cgm.map { .object(["timestamp": .string($0.timestamp), "value": .double($0.value)]) })
+            result["cgmLow"] = .array([])
+            result["cgmHigh"] = .array([])
+        }
+        return .object(["series": .object(result)])
     }
 }
 
@@ -168,7 +208,7 @@ func withFakeGlooko<Value: Sendable>(_ fake: FakeGlooko, _ body: @Sendable @esca
         let host = request.head.authority ?? "localhost"
         return html("<script>window.patient = \"patient-1\"; config = { apiUrl: 'http://\(host)' }</script>")
     }
-    for collection in ["foods", "insulins"] {
+    for collection in ["foods", "insulins", "meals"] {
         router.put("api/v2/\(collection)") { request, _ in
             guard request.uri.queryParameters["patient"] == "patient-1" else { return json(400, #"{"error":"patient"}"#) }
             guard await fake.authorized(request.headers[.cookie]) else { return json(421, #"{"success":false}"#) }
@@ -190,7 +230,10 @@ func withFakeGlooko<Value: Sendable>(_ fake: FakeGlooko, _ body: @Sendable @esca
     router.get("api/v3/graph/data") { request, _ in
         guard await fake.authorized(request.headers[.cookie]) else { return json(421, #"{"success":false}"#) }
         let query = request.uri.queryParameters
-        let graph = await fake.graph(from: String(query["startDate"] ?? ""), to: String(query["endDate"] ?? ""))
+        let series = (request.uri.queryParameters.getAll("series[]") + request.uri.queryParameters.getAll("series%5B%5D")).map { String($0) }
+        guard let graph = await fake.graph(from: String(query["startDate"] ?? ""), to: String(query["endDate"] ?? ""), series: series) else {
+            return json(500, "{}")
+        }
         return json(200, String(decoding: try JSONEncoder().encode(graph), as: UTF8.self))
     }
     let app = Application(router: router, logger: testLogger)

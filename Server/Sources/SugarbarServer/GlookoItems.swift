@@ -72,6 +72,9 @@ enum GlookoItems {
         var summary: String?
         var state: String?
         var carbAbsorption: String?
+        var fatGrams: Double?
+        var proteinGrams: Double?
+        var energyKcal: Double?
     }
 
     struct DosePayload: Decodable {
@@ -92,9 +95,9 @@ enum GlookoItems {
             "timestamp": .string(wallClock.format(eatenAt)),
             "name": .string(summary.isEmpty ? "Meal" : summary),
             "carbs": .double(meal.carbsGrams),
-            "fat": .null,
-            "protein": .null,
-            "calories": .null,
+            "fat": meal.fatGrams.map(JSONValue.double) ?? .null,
+            "protein": meal.proteinGrams.map(JSONValue.double) ?? .null,
+            "calories": meal.energyKcal.map(JSONValue.double) ?? .null,
             "manuallyEnteredText": .bool(true),
             "numberOfServings": .int(0),
             "servingQuantity": .double(0),
@@ -110,23 +113,61 @@ enum GlookoItems {
               dose.kind == "bolus" || dose.kind == "basal", dose.units > 0
         else { return nil }
         let takenAt = Date(timeIntervalSinceReferenceDate: dose.timestamp)
-        let name = (dose.insulinName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let medication = medication(kind: dose.kind, name: dose.insulinName)
         return GlookoItem(fields: [
             "guid": .string(guid),
             "timestamp": .string(wallClock.format(takenAt)),
-            "name": .string(name.isEmpty ? "Insulin" : name),
+            "name": .string(medication.name),
             "value": .double(dose.units),
             "units": .string("units"),
             "insulinType": .string(dose.kind),
             "deviceDelivered": .bool(false),
-            "manuallyEnteredText": .bool(true),
+            "manuallyEnteredText": .bool(medication.guid == nil),
             "meterGuid": .null,
             "cgmDeviceGuid": .null,
             "pumpGuid": .null,
             "insulinPenGuid": .null,
-            "medicationGuid": .null,
+            "medicationGuid": medication.guid.map(JSONValue.string) ?? .null,
             "softDeleted": .bool(false),
         ], eventAt: takenAt)
+    }
+
+    /// A bolus goes as the Glooko app's own NovoRapid entry, as its pen doses read; Glooko's
+    /// medication id for anything else is unknown, so other insulins (Tresiba, Fiasp) go by name,
+    /// the way the owner's own Tresiba entries do.
+    static func medication(kind: String, name: String?) -> (name: String, guid: String?) {
+        let name = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = name.lowercased().replacingOccurrences(of: "®", with: "").replacingOccurrences(of: " ", with: "")
+        if kind == "bolus", name.isEmpty || plain == "novorapid" {
+            return ("Novorapid®", "NOVO_NOVORAPID")
+        }
+        if name.isEmpty { return (kind == "basal" ? "Tresiba" : "Insulin", nil) }
+        return (name, nil)
+    }
+
+    /// The `meals` entry a Sugarbar food belongs to, written before the food as the Glooko app does.
+    /// The endpoint refuses anything it does not know, `syncTimestamp` included.
+    static func mealRecord(for food: GlookoItem, wallClock: GlookoWallClock, now: Date) -> JSONValue? {
+        guard let guid = food.fields["mealGuid"]?.stringValue else { return nil }
+        let hour = Calendar.current.dateComponents(in: wallClock.timeZone, from: food.eventAt).hour ?? 12
+        let type = switch hour {
+        case 4..<11: "breakfast"
+        case 11..<15: "lunch"
+        case 17..<21: "dinner"
+        default: "snack"
+        }
+        return .object([
+            "guid": .string(guid),
+            "timestamp": food.fields["timestamp"] ?? .null,
+            "name": .null,
+            "type": .string(type),
+            "image": .null,
+            "favoriteGuid": .null,
+            "contextTagGuids": .array([]),
+            "externalId": .null,
+            "softDeleted": .bool(food.isDeleted),
+            "updatedAt": .string(Timestamps.format(now)),
+        ])
     }
 
     /// A carbs entry made in the Glooko app, as a Sugarbar Meal with its own id.
@@ -138,7 +179,10 @@ enum GlookoItems {
             carbsGrams: carbs,
             summary: food.name ?? "",
             state: "eaten",
-            carbAbsorption: "normal"
+            carbAbsorption: "normal",
+            fatGrams: food.fat,
+            proteinGrams: food.protein,
+            energyKcal: food.calories
         ))
     }
 
