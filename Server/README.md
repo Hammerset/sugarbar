@@ -43,6 +43,11 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 | `MCP_ACCOUNT_TOKENS` | unset | `allow` keeps the static account tokens working on `/mcp` when `PUBLIC_URL` is set. |
 | `TRUSTED_PROXY_HOPS` | `1` on Cloud Run, else `0` | How many proxies in front of the server append the caller's address to `X-Forwarded-For`. The rate limits count a caller under the entry that many places from the right; with `0` the header is ignored and the connection's own address is used. Set `2` behind a load balancer in front of Cloud Run. Too high a number lets callers pick their own address. |
 | `GLOOKO_TRIGGER_SECRET` | unset | Runs the Glooko bridge one cycle per `POST /internal/glooko/run` with `Authorization: Bearer <secret>` (Cloud Scheduler) instead of every 5 seconds in the background. Use it wherever instances are frozen between requests or more than one can run. |
+| `LIBRE_CREDENTIALS_FILE` | unset | Where `set-librelinkup` keeps LibreLinkUp logins. With it the server polls LibreLinkUp and raises [Alerts](#alerts-by-push) itself. |
+| `APNS_KEY_FILE` | unset | The APNs auth key (`.p8`). Without it Alerts are evaluated but not pushed, and the apps keep alerting on their own. |
+| `APNS_KEY_ID`, `APNS_TEAM_ID` | required with `APNS_KEY_FILE` | The key's id and the Apple developer team id. |
+| `APNS_TOPIC` | `com.sugarbar.Sugarbar` | The iPhone app's bundle id. |
+| `APNS_CRITICAL_ALERTS` | unset | `1` sends urgent lows as Critical Alerts. Only once Apple has granted the app that entitlement; until then they go out time-sensitive. |
 | `GLOOKO_SIGN_IN_URL` | `https://my.glooko.com/users/sign_in?locale=en-GB` | Only for pointing the bridge at a fake Glooko in tests. |
 
 Migrations run at startup (table `schema_migrations`), so a new version upgrades the schema by itself.
@@ -59,6 +64,8 @@ sugarbar-server create-token <name>     # another token for an existing account 
 sugarbar-server list-accounts
 sugarbar-server revoke-token <name>     # revokes every token of that account
 sugarbar-server set-owner-password <name>   # connector sign-in password, on stdin
+sugarbar-server set-librelinkup <name> <email> [patient-id]   # LibreLinkUp follower login for Alerts, password on stdin
+sugarbar-server remove-librelinkup <name>
 sugarbar-server revoke-oauth <name>     # signs out every claude.ai connector
 ```
 
@@ -100,6 +107,21 @@ These are ordinary `/v1/sync` records, an additive extension of the v1 contract 
 `echoes` lists every version of a manual Dose the server wrote to Glooko (kind, epoch seconds, units). Glooko's graph returns those entries without an id, so the apps use the list to drop them from their Glooko Doses; otherwise a manual Dose would count twice once its pen dose arrives. The server writes its records with an `updatedAt` at least a millisecond after the stored copy, so they always land.
 
 Run one server instance per database while the bridge is on: it assumes it is the only writer to `glooko_links`.
+
+## Alerts by push
+
+iOS gives an app no reliable time in the background, so overnight lows would be missed if the iPhone had to notice them itself. The server does it instead and pushes the Alert.
+
+- **CGM.** Every minute (`POST /internal/alerts/run` with the trigger secret, from Cloud Scheduler; every 60 seconds in the background without one) the server signs in to LibreLinkUp with the login `set-librelinkup` stored, using `SugarbarCore`'s own client, and stores the graph's Readings with the same 30-second dedup as uploads, so the apps' copies never double. The session token stays in memory. A failed sign-in waits 30 minutes before the next try (repeated bad sign-ins can lock the account the apps use too); 429/430 back off from a minute up to 15. The apps keep polling LibreLinkUp themselves for the live number.
+- **Evaluation.** For an account with a registered device it builds History, Meals and the synced settings exactly as the MCP tools do and runs the apps' `forecastFromHistory` and `alertDecision`: low/high with their urgent levels, heading low, falling fast and heading high, with the apps' debounce, repeat intervals, Snooze and alert settings. The `AlertState` lives in `alert_state`, and each run holds a per-account advisory lock, so a condition gives one push on entering, one on escalation and then one per repeat interval, however many runs see it. A notification no device took (network, 5xx) is not counted as sent and goes out on the next run.
+- **Push.** Token-based APNs (an ES256 JWT from the `.p8`, renewed every 50 minutes) over HTTP/2 to the sandbox or production host, per the token's environment. `apns-collapse-id` is the Alert family, so a repeat replaces the earlier banner; a 30-minute expiry, because a late "heading low" is worse than none; time-sensitive for lows, falling fast and urgent highs; `content-available` so iOS can wake the app to refresh the widget. A 410, or `BadDeviceToken`/`DeviceTokenNotForTopic`, deletes the token.
+- **Who alerts.** The server writes a `serverAlerts/status` record, `{"state": "ok" | "failing" | "signInFailed" | "noPush", "message"?, "checkedAt", "devices": [<first 16 hex of SHA-256 of each token>]}`, whenever it changes and at least every 10 minutes. `ok` means a LibreLinkUp graph arrived within the last 5 minutes and push is set up. The iPhone posts no Alerts of its own while that says `ok` and lists its token (and, while the app is open, is under 20 minutes old); otherwise it falls back to its local Alerts. The Mac does not register and always alerts locally.
+
+| Endpoint | |
+|---|---|
+| `POST /v1/push/devices` | `{"token": "<hex>", "environment": "development" \| "production", "platform": "ios"}`; registering the same token again updates it. |
+| `DELETE /v1/push/devices/<token>` | `{"removed": n}` |
+| `POST /v1/push/test` | Pushes a test alert to every device of the account: `{"results": [{"device", "result"}]}`; `503` without APNs configured. |
 
 ## Claude (MCP)
 
@@ -216,8 +238,9 @@ The production server runs on **Google Cloud Run** in `europe-north1` (Finland) 
 | Image | Artifact Registry `europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server`, tagged with the commit | Built by Cloud Build from `Server/cloudbuild.yaml`; the cleanup policy keeps the 3 newest images. `sugarbar/swift-deps` holds the compiled Swift packages that builds reuse. |
 | Deploys | Cloud Build trigger `sugarbar-server-main` (region `europe-north1`, GitHub connection `sugarbar-github`), runs as `sugarbar-deploy` | Fires on pushes to `main` that touch the server; see below. |
 | Database | Supabase project `sugarbar` (org Sugarbar), session pooler `aws-0-eu-north-1.pooler.supabase.com:5432` | TLS verified against the Supabase root CA shipped in the image. The `anon` and `authenticated` roles have no rights in `public`, so Supabase's Data API cannot read the tables. |
-| Secrets | Secret Manager, region `europe-north1` | `sugarbar-database-url`, `sugarbar-glooko-trigger`, `sugarbar-glooko-credentials`. Readable by the runtime service account `sugarbar-run` only. |
+| Secrets | Secret Manager, region `europe-north1` | `sugarbar-database-url`, `sugarbar-glooko-trigger`, `sugarbar-glooko-credentials`, `sugarbar-libre-credentials`, `sugarbar-apns-key`. Readable by the runtime service account `sugarbar-run` only. |
 | Glooko bridge | Cloud Scheduler job `sugarbar-glooko` in `europe-west1` (Scheduler has no `europe-north1`), every 5 minutes | `POST /internal/glooko/run` with the trigger secret runs one bridge cycle; no retries, so two cycles never overlap. |
+| Alerts | Cloud Scheduler job `sugarbar-alerts` in `europe-west1`, every minute | `POST /internal/alerts/run` with the same trigger secret: one LibreLinkUp poll and Alert run per account. |
 
 ### Build and deploy
 
@@ -242,8 +265,8 @@ gcloud run deploy sugarbar-server --region europe-north1 \
   --image europe-north1-docker.pkg.dev/sugarbar-hammerset/sugarbar/server:$(git rev-parse --short HEAD) \
   --service-account sugarbar-run@sugarbar-hammerset.iam.gserviceaccount.com --allow-unauthenticated \
   --min-instances 0 --max-instances 2 --concurrency 20 --cpu 1 --memory 512Mi --timeout 120 --cpu-throttling \
-  --set-env-vars PUBLIC_URL=https://sugarbar-server-486902256155.europe-north1.run.app,MCP_ACCOUNT_TOKENS=allow,TZ=Europe/Oslo,GLOOKO_CREDENTIALS_FILE=/secrets/glooko/credentials.json \
-  --set-secrets DATABASE_URL=sugarbar-database-url:latest,GLOOKO_TRIGGER_SECRET=sugarbar-glooko-trigger:latest,/secrets/glooko/credentials.json=sugarbar-glooko-credentials:1
+  --set-env-vars PUBLIC_URL=https://sugarbar-server-486902256155.europe-north1.run.app,MCP_ACCOUNT_TOKENS=allow,TZ=Europe/Oslo,GLOOKO_CREDENTIALS_FILE=/secrets/glooko/credentials.json,LIBRE_CREDENTIALS_FILE=/secrets/libre/credentials.json,APNS_KEY_FILE=/secrets/apns/key.p8,APNS_KEY_ID=<key id>,APNS_TEAM_ID=LFS5XF8RYC \
+  --set-secrets DATABASE_URL=sugarbar-database-url:latest,GLOOKO_TRIGGER_SECRET=sugarbar-glooko-trigger:latest,/secrets/glooko/credentials.json=sugarbar-glooko-credentials:1,/secrets/libre/credentials.json=sugarbar-libre-credentials:1,/secrets/apns/key.p8=sugarbar-apns-key:1
 ```
 
 `.gcloudignore` uploads only what the image needs. Migrations run when an instance starts. Env secrets are read once per instance start; the Glooko file is pinned to a version number so it is not fetched again on every read, so after `gcloud secrets versions add` deploy again with the new number.
@@ -255,12 +278,21 @@ security find-generic-password -s sugarbar-glooko -w | GLOOKO_CREDENTIALS_FILE=/
 gcloud secrets versions add sugarbar-glooko-credentials --data-file=/tmp/glooko.json && rm /tmp/glooko.json
 ```
 
+**LibreLinkUp login and APNs key** go the same way: `set-librelinkup` against a local `LIBRE_CREDENTIALS_FILE`, then `gcloud secrets versions add sugarbar-libre-credentials --data-file=…` and remove the local file; the `.p8` with `gcloud secrets versions add sugarbar-apns-key --data-file=AuthKey_….p8`. Both are pinned by version number like the Glooko file. The alert job:
+
+```sh
+gcloud scheduler jobs create http sugarbar-alerts --location europe-west1 --schedule '* * * * *' \
+  --uri https://sugarbar-server-486902256155.europe-north1.run.app/internal/alerts/run --http-method POST \
+  --headers "Authorization=Bearer $(gcloud secrets versions access latest --secret sugarbar-glooko-trigger)" \
+  --attempt-deadline 60s --max-retry-attempts 0
+```
+
 **Admin commands** (`create-account`, `create-token`, `set-owner-password`, `revoke-oauth`, `resend-glooko` …) run from the Mac against the hosted database: `DATABASE_URL="$(security find-generic-password -s sugarbar-supabase-db -w)" swift run sugarbar-server <command>` from `Server/`.
 
 ### Cost guardrails
 
 - The billing account has a €1 budget with alerts at 50% and 100%.
-- Free allowances in use: Cloud Run 180,000 vCPU-s, 360,000 GiB-s and 2M requests a month (this load is about 30,000 vCPU-s and 60,000 requests); Artifact Registry 0.5 GB (3 server images of about 65 MB each on a shared 30 MB base, plus the 155 MB `swift-deps` cache: about 380 MB); Secret Manager 6 secret versions and 10,000 accesses (4 versions, one of them the GitHub connection's token; accesses only at instance start); Cloud Scheduler 3 jobs (1 used); Cloud Build 2,500 minutes a month on the default machine (a build takes about 6, or about 23 when the dependencies change). Supabase Free: 500 MB database (about 15 MB used), 5 GB egress.
+- Free allowances in use: Cloud Run 180,000 vCPU-s, 360,000 GiB-s and 2M requests a month (this load, with the every-minute alert job, is about 90,000 vCPU-s and 105,000 requests); Artifact Registry 0.5 GB (3 server images of about 65 MB each on a shared 30 MB base, plus the 155 MB `swift-deps` cache: about 380 MB); Secret Manager 6 secret versions and 10,000 accesses (6 versions, one of them the GitHub connection's token, so destroy the old version whenever a secret gets a new one; accesses only at instance start); Cloud Scheduler 3 jobs (2 used); Cloud Build 2,500 minutes a month on the default machine (a build takes about 6, or about 23 when the dependencies change). Supabase Free: 500 MB database (about 15 MB used), 5 GB egress.
 - Keep request-based billing (`--cpu-throttling`) and `--min-instances 0`. Instance-based billing or a warm instance would run around the clock and leave the free tier.
 - Egress from Europe is not in Cloud Run's free 1 GB (North America only); at this volume it is cents.
 - Supabase Free pauses a project after a week without requests and has no backups; the Glooko job keeps it awake, and the Mac's backup agent (below) takes the daily dump.

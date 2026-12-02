@@ -16,6 +16,7 @@ public final class SyncCoordinator {
     public private(set) var status: SyncStatus
     public private(set) var isSyncing = false
     public private(set) var glooko: GlookoBridgeInfo
+    public private(set) var serverAlerts: ServerAlertStatus?
 
     @ObservationIgnored private let engine: SyncEngine
     @ObservationIgnored private let isConfigured: () -> Bool
@@ -43,6 +44,7 @@ public final class SyncCoordinator {
         self.pollInterval = pollInterval
         self.status = engine.status
         self.glooko = engine.glooko
+        self.serverAlerts = engine.serverAlerts
     }
 
     public var isEnabled: Bool { isConfigured() }
@@ -125,6 +127,7 @@ public final class SyncCoordinator {
             }
             status = engine.status
             glooko = engine.glooko
+            serverAlerts = engine.serverAlerts
         } while rerun
         isSyncing = false
     }

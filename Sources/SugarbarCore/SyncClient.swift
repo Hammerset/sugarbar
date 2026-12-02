@@ -73,6 +73,26 @@ public struct SyncClient: Sendable {
         try await send("GET", "v1/doses", query: range(from: from, to: to, after: after))
     }
 
+    public func registerPushDevice(token: String, environment: String, platform: String) async throws {
+        let _: StoredCount = try await send("POST", "v1/push/devices", body: ["token": token, "environment": environment, "platform": platform])
+    }
+
+    public func removePushDevice(token: String) async throws {
+        let _: StoredCount = try await send("DELETE", "v1/push/devices/\(token)")
+    }
+
+    public struct PushTestResult: Decodable, Sendable {
+        public let device: String
+        public let result: String
+    }
+
+    /// Asks the server to push a test alert to every device of the account.
+    public func sendTestPush() async throws -> [PushTestResult] {
+        struct Reply: Decodable { let results: [PushTestResult] }
+        let reply: Reply = try await send("POST", "v1/push/test", body: Empty())
+        return reply.results
+    }
+
     private struct StoredCount: Decodable {}
 
     private struct Empty: Encodable {}

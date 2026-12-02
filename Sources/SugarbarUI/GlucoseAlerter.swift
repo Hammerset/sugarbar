@@ -8,6 +8,8 @@ public final class GlucoseAlerter {
     private let settingsStore: SettingsStore
     private let stateStore: AlertStateStore
     private let allowsTimeSensitive: Bool
+    /// True while the Sync Server pushes this device's Alerts, so they are not posted twice.
+    public var defersToServer: @MainActor () -> Bool = { false }
 
     public init(
         settingsStore: SettingsStore = UserDefaultsSettingsStore(),
@@ -20,6 +22,8 @@ public final class GlucoseAlerter {
     }
 
     public func evaluate(latest: Reading?, sensorActivation: Date?, forecast: Forecast?, now: Date = Date()) async {
+        // State is left as it was, so a condition still on when the server stops answering alerts here at once.
+        guard !defersToServer() else { return }
         // Read fresh: the other device or a background launch may have changed alert settings.
         let settings = settingsStore.load()
         let state = stateStore.load()

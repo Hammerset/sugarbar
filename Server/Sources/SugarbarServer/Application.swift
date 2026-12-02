@@ -16,6 +16,9 @@ public struct ServerConfiguration: Sendable {
     /// When set, the Glooko bridge runs one cycle per `POST /internal/glooko/run` carrying this
     /// bearer secret (Cloud Scheduler), instead of looping in the background.
     public var glookoTriggerSecret: String?
+    /// Where `set-librelinkup` keeps LibreLinkUp logins. With it the server polls the CGM and raises Alerts itself.
+    public var libreCredentialsFile: String?
+    public var apns: APNsConfiguration?
 
     public init(databaseURL: String, host: String = "0.0.0.0", port: Int = 8080, glooko: GlookoBridgeConfiguration = .init(credentialsFile: nil), oauth: OAuthConfiguration? = nil) {
         self.databaseURL = databaseURL
@@ -37,6 +40,8 @@ public struct ServerConfiguration: Sendable {
         }
         if let file = environment["GLOOKO_CREDENTIALS_FILE"], !file.isEmpty { configuration.glooko.credentialsFile = file }
         if let secret = environment["GLOOKO_TRIGGER_SECRET"], !secret.isEmpty { configuration.glookoTriggerSecret = secret }
+        if let file = environment["LIBRE_CREDENTIALS_FILE"], !file.isEmpty { configuration.libreCredentialsFile = file }
+        configuration.apns = try apnsConfiguration(environment)
         if let rawURL = environment["GLOOKO_SIGN_IN_URL"], !rawURL.isEmpty {
             guard let url = URL(string: rawURL) else { throw ConfigurationError.invalid("GLOOKO_SIGN_IN_URL is not a URL") }
             configuration.glooko.signInURL = url
@@ -60,6 +65,19 @@ public struct ServerConfiguration: Sendable {
     }
 }
 
+private func apnsConfiguration(_ environment: [String: String]) throws -> APNsConfiguration? {
+    guard let keyFile = environment["APNS_KEY_FILE"], !keyFile.isEmpty else { return nil }
+    guard let keyId = environment["APNS_KEY_ID"], !keyId.isEmpty, let teamId = environment["APNS_TEAM_ID"], !teamId.isEmpty else {
+        throw ConfigurationError.missing("APNS_KEY_ID and APNS_TEAM_ID")
+    }
+    guard let pem = try? String(contentsOfFile: keyFile, encoding: .utf8) else {
+        throw ConfigurationError.invalid("cannot read APNS_KEY_FILE")
+    }
+    var apns = APNsConfiguration(keyId: keyId, teamId: teamId, topic: environment["APNS_TOPIC"].flatMap { $0.isEmpty ? nil : $0 } ?? "com.sugarbar.Sugarbar", privateKeyPEM: pem)
+    apns.criticalAlerts = environment["APNS_CRITICAL_ALERTS"] == "1"
+    return apns
+}
+
 struct HealthResponse: ResponseEncodable { let status: String }
 
 public func buildApplication(_ configuration: ServerConfiguration, logger: Logger) throws -> some ApplicationProtocol {
@@ -80,6 +98,12 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     authenticated.post("doses") { request, context in try await Doses.upload(request: request, context: context, db: db) }
     authenticated.get("doses") { request, context in try await Doses.list(request: request, context: context, db: db) }
 
+    let pushHTTP = makeGlookoHTTPClient()
+    let sender: PushSender? = try configuration.apns.map { try APNsClient(configuration: $0, http: pushHTTP) }
+    authenticated.post("push/devices") { request, context in try await PushDevices.register(request: request, context: context, db: db) }
+    authenticated.delete("push/devices/:token") { request, context in try await PushDevices.remove(request: request, context: context, db: db) }
+    authenticated.post("push/test") { _, context in try await PushDevices.test(context: context, db: db, sender: sender) }
+
     let limits = RateLimits(db: db)
     let oauth = configuration.oauth.map { OAuthStore(db: db, configuration: $0) }
     if let oauth {
@@ -94,7 +118,26 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     mcp.get { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
     mcp.delete { _, _ in Response(status: .methodNotAllowed, headers: [.allow: "POST"]) }
 
-    var services: [any Service] = [db]
+    var services: [any Service] = [db, HTTPClientService(http: pushHTTP)]
+    if let file = configuration.libreCredentialsFile {
+        let alerts = ServerAlerts(
+            db: db,
+            logins: LibreCredentialsFile(path: file),
+            source: LibreLinkUpSource(transport: AsyncHTTPTransport(http: pushHTTP)),
+            sender: sender,
+            criticalAlerts: configuration.apns?.criticalAlerts ?? false,
+            logger: logger
+        )
+        if let secret = configuration.glookoTriggerSecret {
+            router.post("internal/alerts/run") { request, _ in
+                guard TriggerSecret.matches(request.headers[.authorization], secret: secret) else { throw APIError.unauthorized }
+                try await alerts.tick()
+                return HealthResponse(status: "ok")
+            }
+        } else {
+            services.append(alerts)
+        }
+    }
     if configuration.glooko.credentialsFile != nil {
         if let secret = configuration.glookoTriggerSecret {
             var glooko = configuration.glooko

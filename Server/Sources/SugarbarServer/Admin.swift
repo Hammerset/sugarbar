@@ -11,6 +11,8 @@ public enum AdminCommand {
     case removeGlooko(account: String)
     case resendGlooko(account: String, ids: [String])
     case setOwnerPassword(account: String, password: String)
+    case setLibreLinkUp(account: String, email: String, patientId: String?, password: String)
+    case removeLibreLinkUp(account: String)
     case revokeOAuth(account: String)
 
     public static let usage = """
@@ -22,6 +24,8 @@ public enum AdminCommand {
                sugarbar-server set-glooko <name> <email>   store the Glooko login for an account (password on stdin)
                sugarbar-server remove-glooko <name>    forget the Glooko login of an account
                sugarbar-server resend-glooko <name> <record-id>...   send these Meals or manual Doses to Glooko again, even older ones
+               sugarbar-server set-librelinkup <name> <email> [patient-id]   store the LibreLinkUp follower login for server alerts (password on stdin)
+               sugarbar-server remove-librelinkup <name>   forget the LibreLinkUp login of an account
                sugarbar-server set-owner-password <name>   set the password for Claude connector sign-in (on stdin)
                sugarbar-server revoke-oauth <name>     sign out every Claude connector of an account
         """
@@ -33,6 +37,7 @@ public enum AdminCommand {
         case ("list-accounts", 1): self = .listAccounts
         case ("revoke-token", 2): self = .revokeTokens(account: arguments[1])
         case ("remove-glooko", 2): self = .removeGlooko(account: arguments[1])
+        case ("remove-librelinkup", 2): self = .removeLibreLinkUp(account: arguments[1])
         case ("revoke-oauth", 2): self = .revokeOAuth(account: arguments[1])
         case ("resend-glooko", 3...): self = .resendGlooko(account: arguments[1], ids: Array(arguments.dropFirst(2)))
         default: return nil
@@ -45,6 +50,9 @@ public enum AdminCommand {
         case ("set-glooko", 3):
             guard let password = readPassword()?.trimmingCharacters(in: .newlines), !password.isEmpty else { return nil }
             self = .setGlooko(account: arguments[1], email: arguments[2], password: password)
+        case ("set-librelinkup", 3...4):
+            guard let password = readPassword()?.trimmingCharacters(in: .newlines), !password.isEmpty else { return nil }
+            self = .setLibreLinkUp(account: arguments[1], email: arguments[2], patientId: arguments.count == 4 ? arguments[3] : nil, password: password)
         case ("set-owner-password", 2):
             guard let password = readPassword()?.trimmingCharacters(in: .newlines), !password.isEmpty else { return nil }
             self = .setOwnerPassword(account: arguments[1], password: password)
@@ -131,6 +139,14 @@ public enum AdminCommand {
                 return try await GlookoBridge.resend(accountId: accountId, sourceIds: ids, on: connection, logger: logger)
             }
             return (lines + ["the bridge sends them on its next tick"]).joined(separator: "\n")
+        case .setLibreLinkUp(let name, let email, let patientId, let password):
+            _ = try await Self.accountId(name, db: db, logger: logger)
+            try Self.libreFile(configuration).set(account: name, credentials: LibreCredentials(email: email, password: password, patientId: patientId))
+            try await db.query("UPDATE alert_state SET retry_at = NULL, failures = 0, last_error = NULL WHERE account_id = (SELECT id FROM accounts WHERE name = \(name))", logger: logger)
+            return "stored the LibreLinkUp login for \(name); the server polls it on its next alert run"
+        case .removeLibreLinkUp(let name):
+            try Self.libreFile(configuration).set(account: name, credentials: nil)
+            return "removed the LibreLinkUp login of \(name)"
         case .setOwnerPassword(let name, let password):
             guard password.count >= OwnerPassword.minimumLength else {
                 throw ConfigurationError.invalid("the password needs at least \(OwnerPassword.minimumLength) characters")
@@ -168,6 +184,11 @@ public enum AdminCommand {
     private static func credentialsFile(_ configuration: ServerConfiguration) throws -> GlookoCredentialsFile {
         guard let path = configuration.glooko.credentialsFile else { throw ConfigurationError.missing("GLOOKO_CREDENTIALS_FILE") }
         return GlookoCredentialsFile(path: path)
+    }
+
+    private static func libreFile(_ configuration: ServerConfiguration) throws -> LibreCredentialsFile {
+        guard let path = configuration.libreCredentialsFile else { throw ConfigurationError.missing("LIBRE_CREDENTIALS_FILE") }
+        return LibreCredentialsFile(path: path)
     }
 
     private static func tokenMessage(account: String, token: String) -> String {

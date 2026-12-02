@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SugarbarCore
 import SugarbarUI
+import UIKit
 import WidgetKit
 
 /// The shared model plus what only the phone has: Apple Health mirroring and widget reloads.
@@ -31,21 +32,32 @@ final class GlucoseViewModel: GlucoseModel {
         self.healthAccess = mealWriter.access
         self.reloadWidgets = reloadWidgets
         self.mealMirrorQueue = mealMirrorQueue
+        let alerter = GlucoseAlerter(allowsTimeSensitive: true)
         super.init(
             platform: .init(signedOutMessage: "Sign in to see your glucose", pollsWhileSignedOut: false),
             settingsStore: IOSStorage.gated.settings,
             mealStore: mealStore,
             historyStore: IOSStorage.history,
             storageGate: IOSStorage.gated.gate,
-            alerter: GlucoseAlerter(allowsTimeSensitive: true)
+            alerter: alerter
         )
+        alerter.defersToServer = { [weak self] in
+            serverOwnsAlerts(
+                self?.sync.serverAlerts,
+                deviceReference: PushRegistration.reference,
+                isInForeground: UIApplication.shared.applicationState == .active,
+                now: Date()
+            )
+        }
     }
 
     override func start() {
         super.start()
         healthAccess = mealWriter.access
         if !mealMirrorQueue.pending.isEmpty { Task { await mirrorMeals() } }
+        Task { await PushRegistration.registerIfNeeded() }
     }
+
 
     /// Only eaten Meals reach Apple Health; a plan turned into the eaten Meal is written then.
     override func saveMeal(_ meal: Meal) {
