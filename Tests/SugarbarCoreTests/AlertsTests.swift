@@ -277,3 +277,17 @@ import Testing
         #expect(fallingFast(from: 3.7, perMinute: -0.1).isEmpty)
     }
 }
+
+@Test func thePhoneLeavesAlertsToTheServerOnlyWhileItsStatusIsFreshAndListsThisDevice() throws {
+    let payload = Data(#"{"state":"ok","checkedAt":"2026-12-02T03:00:00.123Z","devices":["0123456789abcdef"]}"#.utf8)
+    let status = try JSONDecoder().decode(ServerAlertStatus.self, from: payload)
+    let checked = Date(timeIntervalSince1970: 1_796_180_400.123)
+
+    #expect(serverOwnsAlerts(status, deviceReference: "0123456789abcdef", now: checked.addingTimeInterval(19 * 60)))
+    #expect(!serverOwnsAlerts(status, deviceReference: "0123456789abcdef", now: checked.addingTimeInterval(21 * 60)))
+    #expect(!serverOwnsAlerts(status, deviceReference: "fedcba9876543210", now: checked))
+
+    var failing = status
+    failing.state = "failing"
+    #expect(!serverOwnsAlerts(failing, deviceReference: "0123456789abcdef", now: checked))
+}

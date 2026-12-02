@@ -62,6 +62,7 @@ public struct SyncState: Codable, Equatable, Sendable {
     var dosesDownloadedThrough: Int?
     var lastDeepDownload: Date?
     var glooko: GlookoBridgeInfo?
+    var serverAlerts: ServerAlertStatus?
     /// Matches the token left beside the local settings for as long as that store has not been wiped.
     var settingsMarker: String?
     public internal(set) var lastSync: Date?

@@ -396,6 +396,9 @@ open class GlucoseModel {
         return outcome
     }
 
+    /// Runs just before each alert evaluation.
+    open func prepareAlerts() async {}
+
     private func poll(includingInsulin: Bool) async -> PollOutcome {
         now = Date()
         if storageGate.isOpen {
@@ -408,6 +411,7 @@ open class GlucoseModel {
         let outcome = await pollGlucose()
         refreshForecast()
         if includingInsulin, case .success = outcome { sync.pollSucceeded() }
+        await prepareAlerts()
         await alerter?.evaluate(latest: latest, sensorActivation: sensorActivation, forecast: forecast, now: now)
         if includingInsulin {
             refreshTherapyEstimateIfDue()

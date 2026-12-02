@@ -162,6 +162,34 @@ enum Migrations {
             "ALTER TABLE glooko_state ADD COLUMN history_reread_at timestamptz",
             "ALTER TABLE glooko_state ADD COLUMN history_zone text",
         ]),
+        (8, [
+            """
+            CREATE TABLE push_devices (
+                account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                token text NOT NULL,
+                environment text NOT NULL,
+                platform text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                last_sent_at timestamptz,
+                last_error text,
+                PRIMARY KEY (account_id, token)
+            )
+            """,
+            """
+            CREATE TABLE alert_state (
+                account_id bigint PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                state jsonb NOT NULL,
+                sensor_activation timestamptz,
+                last_graph_at timestamptz,
+                failures integer NOT NULL DEFAULT 0,
+                retry_at timestamptz,
+                last_error text,
+                status_fingerprint text,
+                status_written_at timestamptz
+            )
+            """,
+        ]),
     ]
 
     /// Applies pending migrations in one transaction; the advisory lock lets several

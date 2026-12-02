@@ -1,4 +1,3 @@
-#if canImport(CryptoKit)
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -10,12 +9,21 @@ public let defaultLLURegion = "eu"
 public actor LibreLinkUpClient {
     private let transport: HTTPTransport
     private let appVersion: String
+    private let accountIdHeader: @Sendable (String) -> String
     private var cachedSession: (email: String, session: Session)?
 
-    public init(transport: HTTPTransport, appVersion: String = defaultLLUVersion) {
+    /// `accountIdHeader` is the SHA-256 hex of the user id; injected so Linux can hash without CryptoKit.
+    public init(transport: HTTPTransport, appVersion: String = defaultLLUVersion, accountIdHeader: @escaping @Sendable (String) -> String) {
         self.transport = transport
         self.appVersion = appVersion
+        self.accountIdHeader = accountIdHeader
     }
+
+    #if canImport(CryptoKit)
+    public init(transport: HTTPTransport, appVersion: String = defaultLLUVersion) {
+        self.init(transport: transport, appVersion: appVersion, accountIdHeader: SugarbarCore.accountIdHeader(forUserId:))
+    }
+    #endif
 
     public func fetchLatestReading(email: String, password: String) async throws -> Reading {
         guard let latest = try await fetchGraph(email: email, password: password).latest else {
@@ -81,14 +89,14 @@ public actor LibreLinkUpClient {
     func authenticate(email: String, password: String) async throws -> Session {
         switch try await login(email: email, password: password, region: defaultLLURegion) {
         case let .success(token, userId):
-            return Session(token: token, accountId: accountIdHeader(forUserId: userId), region: defaultLLURegion)
+            return Session(token: token, accountId: accountIdHeader(userId), region: defaultLLURegion)
         case let .redirect(region):
             guard case let .success(token, userId) =
                 try await login(email: email, password: password, region: region)
             else {
                 throw LibreLinkUpError.unexpectedResponse
             }
-            return Session(token: token, accountId: accountIdHeader(forUserId: userId), region: region)
+            return Session(token: token, accountId: accountIdHeader(userId), region: region)
         }
     }
 
@@ -144,4 +152,3 @@ public actor LibreLinkUpClient {
         return request
     }
 }
-#endif

@@ -16,7 +16,27 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             handleBackgroundRefresh(task as! BGAppRefreshTask)
         }
         scheduleBackgroundRefresh()
+        application.registerForRemoteNotifications()
         return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushRegistration.received(deviceToken)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        logDiagnostic("remoteNotifications", error)
+    }
+
+    /// An Alert pushed by the server may wake the app; a fresh poll brings the widget up to date with it.
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        switch await GlucoseViewModel.shared.pollOnce(includingInsulin: false) {
+        case .success: .newData
+        case .rateLimited, .transientFailure: .failed
+        }
     }
 }
 

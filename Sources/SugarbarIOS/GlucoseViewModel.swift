@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SugarbarCore
 import SugarbarUI
+import UIKit
 import WidgetKit
 
 /// The shared model plus what only the phone has: Apple Health mirroring and widget reloads.
@@ -31,21 +32,51 @@ final class GlucoseViewModel: GlucoseModel {
         self.healthAccess = mealWriter.access
         self.reloadWidgets = reloadWidgets
         self.mealMirrorQueue = mealMirrorQueue
+        let alerter = GlucoseAlerter(allowsTimeSensitive: true)
         super.init(
             platform: .init(signedOutMessage: "Sign in to see your glucose", pollsWhileSignedOut: false),
             settingsStore: IOSStorage.gated.settings,
             mealStore: mealStore,
             historyStore: IOSStorage.history,
             storageGate: IOSStorage.gated.gate,
-            alerter: GlucoseAlerter(allowsTimeSensitive: true)
+            alerter: alerter
         )
+        alerter.defersToServer = { [weak self] in
+            serverOwnsAlerts(self?.serverAlerts, deviceReference: PushRegistration.reference, now: Date())
+        }
+    }
+
+    /// Fetched directly before alerting: a background poll never syncs, and right after opening the synced copy is stale.
+    private var fetchedServerAlerts: ServerAlertStatus?
+    private var lastStatusFetch: Date?
+
+    var serverAlerts: ServerAlertStatus? { newestServerAlertStatus(sync.serverAlerts, fetchedServerAlerts) }
+
+    override func prepareAlerts() async {
+        guard PushRegistration.reference != nil, let configuration = SyncSettingsStore().configuration() else { return }
+        let now = Date()
+        if let checked = serverAlerts?.checkedDate, now.timeIntervalSince(checked) < 5 * 60 { return }
+        // The server refreshes an unchanged status only every 10 minutes, so asking every poll would mostly get the same one.
+        if let lastStatusFetch, now.timeIntervalSince(lastStatusFetch) < 5 * 60 { return }
+        lastStatusFetch = now
+        let client = SyncClient(configuration: configuration, transport: URLSessionTransport())
+        let fetch = Task { try await client.serverAlertStatus() }
+        let timeout = Task { try await Task.sleep(for: .seconds(8)); fetch.cancel() }
+        defer { timeout.cancel() }
+        do {
+            fetchedServerAlerts = newestServerAlertStatus(fetchedServerAlerts, try await fetch.value)
+        } catch {
+            logDiagnostic("serverAlertStatus", error)
+        }
     }
 
     override func start() {
         super.start()
         healthAccess = mealWriter.access
         if !mealMirrorQueue.pending.isEmpty { Task { await mirrorMeals() } }
+        Task { await PushRegistration.registerIfNeeded() }
     }
+
 
     /// Only eaten Meals reach Apple Health; a plan turned into the eaten Meal is written then.
     override func saveMeal(_ meal: Meal) {

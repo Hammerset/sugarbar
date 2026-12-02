@@ -41,12 +41,16 @@ A non-reading condition the app must show gracefully: warm-up (first 60 min), si
 _Avoid_: status, error.
 
 **Alert**:
-A local notification that the latest live **Reading** is Low or High, raised when it enters an enabled **Band**, escalates to the urgent sub-level, or is still out of range after the repeat interval. Never raised on a **Stale** Reading or during a **Sensor State** without a fresh Reading: a fresh Low or High Reading still alerts inside the warm-up window, where the **Forecast**, **Early Warnings** and **Suggested Dose** stay withheld. Opt-in, off by default.
+A notification that the latest live **Reading** is Low or High, raised when it enters an enabled **Band**, escalates to the urgent sub-level, or is still out of range after the repeat interval. Never raised on a **Stale** Reading or during a **Sensor State** without a fresh Reading: a fresh Low or High Reading still alerts inside the warm-up window, where the **Forecast**, **Early Warnings** and **Suggested Dose** stay withheld. Opt-in, off by default. Posted by the app itself (a local notification) or pushed by the **Sync Server** (a **Server Alert**).
 _Avoid_: alarm (that's the Libre app's own feature, which sugarbar does not replace), warning.
 
 **Early Warning**:
 An **Alert** raised from the **Forecast** instead of the latest Reading: "heading low" when it crosses the low threshold within the low lead time (30 min by default, on once Alerts are on), "heading high" when it crosses the high threshold within the high lead time (60 min by default, opt-in). "Heading low" and "falling fast" are judged on the Forecast without **Meal Plans** whose time has not come: carbs nobody has eaten yet never hide a low, so a Bolus taken well ahead of a planned Meal can warn until the plan's time. "Heading high" uses the Forecast as shown. Quiet while the latest Reading is already Low (or High), since the glucose Alert covers that. Asks the user to check, and for lows to consider carbs; never names an amount. "Falling fast" is the third kind: the CGM trend is falling and the Forecast goes under 4.5 mmol/L (adjustable) within 20 minutes (adjustable); it only tells, it never suggests what to do. Needs **Therapy Settings**, like the Forecast; while there is a live Reading but no Forecast, an Early Warning already raised is kept as it is, neither repeated nor counted as over.
 _Avoid_: predictive alarm, prediction alert.
+
+**Server Alert**:
+An **Alert** or **Early Warning** the **Sync Server** pushes to the iPhone, so it arrives while the app is closed or asleep. The server polls LibreLinkUp itself every minute with its own login, runs the apps' alert logic on its copy of the Readings, Doses, Meals and synced settings, and keeps which Alerts it has raised, so a condition alerts once and then per repeat interval, as in the app. An Alert no device took is tried again on the next run. Time-sensitive for lows, falling fast and urgent highs, like the app's own.
+_Avoid_: remote alarm, push alert.
 
 **Snooze**:
 A user-chosen window during which no **Alert** is posted. An alert suppressed by a Snooze is not counted as delivered, so it fires once the Snooze ends if still applicable.
@@ -196,6 +200,7 @@ _Avoid_: initial import, onboarding.
 - A **Reading**'s **Staleness** is independent of its value — a fresh-looking number can still be stale.
 - A **Sensor State** can exist with no current **Reading** (e.g. warm-up).
 - An **Alert** belongs to a family (low, high, heading low, heading high, falling fast). Each family debounces on its own: one alert on entering, one more on escalation, then one per repeat interval; leaving the family resets it.
+- One device posts each **Alert** once. An iPhone registered for **Server Alerts** posts none of its own while the server's status says its last push to that iPhone got through and is less than 20 minutes old; otherwise (server down, its LibreLinkUp login failing, pushes rejected, the token dropped) the iPhone alerts on its own again. Before deciding it asks the server for that status when its copy is more than 5 minutes old, since a background poll does not sync. The Mac never registers for push and always alerts on its own.
 - A **Dose** is independent of any **Reading**; the graph overlays Doses on Readings by time only.
 - Doses are only as fresh as the last **Pen** sync — there is no Staleness notion for them.
 - A **Meal** is independent of any **Reading** or **Dose**; the graph overlays all three by time only.
@@ -214,7 +219,7 @@ _Avoid_: initial import, onboarding.
 - The **Forecast Log** stays on its device; **Sync** carries the settings it was made with, not the log.
 - A **Claude Snapshot** covers exactly the range selected on the chart; beyond 3 days, days before the last 3 collapse to one line each.
 - Meals live in each device's App Group (phone and widget; the Mac on its own). Eaten phone Meals are mirrored to Apple Health (carbs, plus fat, protein and energy when known), and editing or deleting one updates or removes its Health samples; Meal Plans and Mac Meals are not. With **Sync**, a Meal logged on one device reaches the other; the phone mirrors Meals that arrive through Sync to Apple Health too, and the Mac never writes Health. Eaten Meals reach Glooko only through the **Glooko Bridge**, and carbs logged in the Glooko app come back as Meals through it.
-- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log** with **Excluded Days**, **Therapy Versions** and a rejected **Calibration Proposal**; poll cadence, the followed connection, sign-ins and each device's record of posted **Alerts** stay per device.
+- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log** with **Excluded Days**, **Therapy Versions** and a rejected **Calibration Proposal**; poll cadence, the followed connection, sign-ins and each device's record of posted **Alerts** stay per device. Push tokens go to the Sync Server directly, not through Sync; the server's record of **Server Alerts** is its own.
 
 ## Example dialogue
 

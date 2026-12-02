@@ -85,6 +85,10 @@ public final class SyncEngine {
         (state ?? stateStore.load())?.glooko ?? GlookoBridgeInfo()
     }
 
+    public var serverAlerts: ServerAlertStatus? {
+        (state ?? stateStore.load())?.serverAlerts
+    }
+
     /// Asks the Sync Server to send to Glooko or stop, through a synced `glookoSettings` record.
     /// The time zone lets the server write Glooko's local wall-clock times. It stays the one this
     /// device already reads Glooko in, so switching while travelling does not move every Dose.
@@ -295,6 +299,10 @@ public final class SyncEngine {
         for change in changes {
             if GlookoBridgeInfo.kinds.contains(change.kind) {
                 applied.merge(applyGlooko(change))
+                continue
+            }
+            if change.kind == ServerAlertStatus.kind {
+                self.state?.serverAlerts = change.deleted ? nil : try? change.payload?.decode(ServerAlertStatus.self)
                 continue
             }
             if change.kind == HistoryRange.kind {
