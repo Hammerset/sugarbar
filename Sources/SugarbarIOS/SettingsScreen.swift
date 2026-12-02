@@ -42,7 +42,6 @@ struct SettingsScreen: View {
                     }
                 }
                 Section {
-                    glookoRow
                     NavigationLink {
                         SyncSettingsView(model: model)
                     } label: {
@@ -62,33 +61,6 @@ struct SettingsScreen: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var glookoRow: some View {
-        if model.isGlookoSignedIn {
-            LabeledContent {
-                Text("Connected")
-            } label: {
-                Label("Glooko", systemImage: "drop")
-            }
-            if let error = model.insulinSyncError {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-            }
-            Button("Disconnect Glooko", role: .destructive) { model.signOutGlooko() }
-        } else {
-            NavigationLink {
-                GlookoSignInView(model: model)
-            } label: {
-                LabeledContent {
-                    Text("Not connected")
-                } label: {
-                    Label("Glooko", systemImage: "drop")
                 }
             }
         }

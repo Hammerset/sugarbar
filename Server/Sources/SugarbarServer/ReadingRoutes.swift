@@ -1,5 +1,6 @@
 import Foundation
 import Hummingbird
+import Logging
 import PostgresNIO
 
 struct Reading: Codable, Equatable {
@@ -91,34 +92,37 @@ enum Readings {
             guard plausibleValues.contains(reading.v) else { throw APIError.badRequest("readings.\(index).v must be mmol/L between 1 and 35") }
             guard (0...5).contains(reading.trend) else { throw APIError.badRequest("readings.\(index).trend must be between 0 and 5") }
         }
-        let low = body.readings.map(\.t).min()! - dedupWindow
-        let high = body.readings.map(\.t).max()! + dedupWindow
-
         return try await db.withTransaction(logger: context.logger) { connection in
-            try await connection.query(
-                "SELECT pg_advisory_xact_lock(\(readingsLock), \(Int32(truncatingIfNeeded: accountId)))",
-                logger: context.logger
-            )
-            var stored: [Int64] = []
-            for try await t in try await connection.query(
-                "SELECT t FROM readings WHERE account_id = \(accountId) AND t BETWEEN \(low) AND \(high) ORDER BY t",
-                logger: context.logger
-            ).decode(Int64.self) {
-                stored.append(t)
-            }
-            let kept = newReadings(body.readings, stored: stored)
-            guard !kept.isEmpty else { return StoredResponse(stored: 0) }
-            try await connection.query(
-                """
-                INSERT INTO readings (account_id, t, value, trend)
-                SELECT \(accountId), t, v, trend
-                FROM unnest(\(kept.map(\.t))::bigint[], \(kept.map(\.v))::float8[], \(kept.map(\.trend))::int2[]) AS r(t, v, trend)
-                ON CONFLICT DO NOTHING
-                """,
-                logger: context.logger
-            )
-            return StoredResponse(stored: kept.count)
+            StoredResponse(stored: try await store(body.readings, accountId: accountId, on: connection, logger: context.logger).count)
         }
+    }
+
+    /// Stores what `newReadings` keeps and returns it. Must run inside a transaction.
+    static func store(_ readings: [Reading], accountId: Int64, on connection: PostgresConnection, logger: Logger) async throws -> [Reading] {
+        guard let low = readings.map(\.t).min(), let high = readings.map(\.t).max() else { return [] }
+        try await connection.query(
+            "SELECT pg_advisory_xact_lock(\(readingsLock), \(Int32(truncatingIfNeeded: accountId)))",
+            logger: logger
+        )
+        var stored: [Int64] = []
+        for try await t in try await connection.query(
+            "SELECT t FROM readings WHERE account_id = \(accountId) AND t BETWEEN \(low - dedupWindow) AND \(high + dedupWindow) ORDER BY t",
+            logger: logger
+        ).decode(Int64.self) {
+            stored.append(t)
+        }
+        let kept = newReadings(readings, stored: stored)
+        guard !kept.isEmpty else { return [] }
+        try await connection.query(
+            """
+            INSERT INTO readings (account_id, t, value, trend)
+            SELECT \(accountId), t, v, trend
+            FROM unnest(\(kept.map(\.t))::bigint[], \(kept.map(\.v))::float8[], \(kept.map(\.trend))::int2[]) AS r(t, v, trend)
+            ON CONFLICT DO NOTHING
+            """,
+            logger: logger
+        )
+        return kept
     }
 
     static func list(request: Request, context: AppContext, db: PostgresClient) async throws -> ReadingsPage {

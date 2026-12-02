@@ -106,7 +106,7 @@ public func attentionItems(
     settings: SugarbarCore.Settings,
     meals: [Meal],
     now: Date,
-    syncErrors: [String]
+    syncErrors: [String] = []
 ) -> [AttentionItem] {
     var items: [AttentionItem] = []
     if let state = glucoseStateLine(content: content, statusMessage: statusMessage) {

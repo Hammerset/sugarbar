@@ -85,8 +85,7 @@ struct PanelView: View {
             latest: model.latest,
             settings: model.settings,
             meals: model.meals,
-            now: model.now,
-            syncErrors: model.insulinSyncError.map { ["Glooko: \($0)"] } ?? []
+            now: model.now
         )
     }
 
@@ -123,7 +122,7 @@ struct PanelView: View {
                     meals: model.chartMeals(window: window),
                     upcomingMeals: upcoming,
                     thresholds: thresholds,
-                    showsInsulin: model.glookoAccountEmail != nil || !model.chartDoses(window: window).isEmpty,
+                    showsInsulin: !model.chartDoses(window: window).isEmpty,
                     suggestions: suggestions,
                     onAccept: model.acceptSuggestion,
                     onDismiss: model.dismissSuggestion,

@@ -94,3 +94,14 @@ public func decodeGlookoHistory(_ data: Data, timeZone: TimeZone) throws -> Gloo
             && boluses.count == bolusEntries.count && basals.count == basalEntries.count
     )
 }
+
+public func formURLEncoded(_ fields: [(String, String)]) -> String {
+    var allowed = CharacterSet.alphanumerics
+    allowed.insert(charactersIn: "-._*")
+    return fields.map { name, value in
+        let encode = { (s: String) in
+            s.addingPercentEncoding(withAllowedCharacters: allowed)!.replacingOccurrences(of: "%20", with: "+")
+        }
+        return "\(encode(name))=\(encode(value))"
+    }.joined(separator: "&")
+}

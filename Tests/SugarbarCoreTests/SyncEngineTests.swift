@@ -409,7 +409,7 @@ import Testing
         #expect(mac.history.allDoses() == [kept, priming])
 
         clock.advance(3600)
-        phone.history.removeGlookoDoses(in: priming.timestamp.addingTimeInterval(-60)...priming.timestamp.addingTimeInterval(60), missingFrom: [])
+        phone.history.delete(dose: priming)
         try await phone.sync()
         // The Mac's month has changed too, so it would re-send it whole; the deletion must land first.
         let later = pen(1, 9.9)

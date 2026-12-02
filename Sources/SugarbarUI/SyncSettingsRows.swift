@@ -18,7 +18,7 @@ public struct SyncSettingsRows: View {
         _hasToken = State(initialValue: store.hasToken)
     }
 
-    public static let footer = "Your Meals, Doses, Readings and settings go to the server you configure. The access token stays in this device's Keychain; sign-ins, API keys and poll cadence are never sent."
+    public static let footer = "Your Meals, Doses, Readings and settings go to the server you configure. The access token stays in this device's Keychain; sign-ins, API keys and poll cadence are never sent. Insulin and readings from Glooko arrive through the server, which holds the Glooko sign-in."
 
     public var body: some View {
         Toggle("Sync with a server", isOn: $isEnabled)

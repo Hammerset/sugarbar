@@ -3,6 +3,7 @@ import HummingbirdTesting
 import Logging
 import PostgresNIO
 import struct SugarbarCore.GlookoWallClock
+import struct SugarbarCore.InsulinDose
 import Synchronization
 import Testing
 @testable import SugarbarServer
@@ -79,11 +80,11 @@ func settings(enabled: Bool, at date: Date) -> Change {
     ]))
 }
 
-func meal(_ id: UUID, carbs: Double, summary: String, at eaten: Date, state: String = "eaten", updated: Date) -> Change {
+func meal(_ id: UUID, carbs: Double, summary: String, at eaten: Date, state: String = "eaten", updated: Date, extra: [String: JSONValue] = [:]) -> Change {
     Change(kind: "meal", id: id.uuidString, updatedAt: Timestamps.format(updated), payload: .object([
         "id": .string(id.uuidString), "timestamp": .double(eaten.timeIntervalSinceReferenceDate),
         "carbsGrams": .double(carbs), "summary": .string(summary), "state": .string(state),
-    ]))
+    ].merging(extra) { $1 }))
 }
 
 func manualDose(_ entry: UUID, kind: String, units: Double, at taken: Date, updated: Date) -> Change {
@@ -112,7 +113,7 @@ extension TestClientProtocol {
             let id = UUID(), planned = UUID()
             let eaten = clock.now.addingTimeInterval(-3600)
             _ = try await client.sync(token: account.token, changes: [
-                meal(id, carbs: 40, summary: "Pasta", at: eaten, updated: clock.now),
+                meal(id, carbs: 40, summary: "Pasta", at: eaten, updated: clock.now, extra: ["fatGrams": .double(12), "proteinGrams": .double(20), "energyKcal": .double(348)]),
                 meal(planned, carbs: 70, summary: "Pizza later", at: clock.now, state: "planned", updated: clock.now),
             ])
             try await run()
@@ -122,6 +123,13 @@ extension TestClientProtocol {
             #expect(foods.first?["carbs"]?.doubleValue == 40)
             #expect(foods.first?["name"] == .string("Pasta"))
             #expect(foods.first?["timestamp"] == .string(oslo.format(eaten)))
+            #expect(foods.first?["fat"]?.doubleValue == 12)
+            #expect(foods.first?["protein"]?.doubleValue == 20)
+            #expect(foods.first?["calories"]?.doubleValue == 348)
+            let foodEntry = "foods/\(GlookoItems.guid(for: "meal", id: id.uuidString))"
+            let mealGuid = try #require(foods.first?["mealGuid"]?.stringValue)
+            #expect(await fake.writeLog == ["meals/\(mealGuid)", foodEntry])
+            #expect(await fake.meals[mealGuid]?["timestamp"] == .string(oslo.format(eaten)))
             #expect(try await client.status("meal", id.uuidString, token: account.token)?["state"] == .string("sent"))
 
             clock.advance(60)
@@ -136,6 +144,8 @@ extension TestClientProtocol {
             try await run()
             #expect(await fake.liveFoods.isEmpty)
             #expect(await fake.foods.count == 1)
+            #expect(await fake.writeLog.suffix(2) == [foodEntry, "meals/\(mealGuid)"])
+            #expect(await fake.meals[mealGuid]?["softDeleted"] == .bool(true))
             #expect(try await client.status("meal", id.uuidString, token: account.token)?["state"] == .string("deleted"))
         }
     }
@@ -172,6 +182,12 @@ extension TestClientProtocol {
             ])
             try await run()
             #expect(await fake.liveInsulins.count == 3)
+            let bolus = await fake.insulins[GlookoItems.guid(for: "manualDose", id: "manual-\(first.uuidString)")]
+            #expect(bolus?["medicationGuid"] == .string("NOVO_NOVORAPID"))
+            #expect(bolus?["manuallyEnteredText"] == .bool(false))
+            let tresiba = await fake.insulins[GlookoItems.guid(for: "manualDose", id: "manual-\(basal.uuidString)")]
+            #expect(tresiba?["name"] == .string("Tresiba"))
+            #expect(tresiba?["medicationGuid"] == .null)
             let firstStatus = try await client.status("manualDose", "manual-\(first.uuidString)", token: account.token)
             #expect(firstStatus?["state"] == .string("sent"))
             #expect(firstStatus?["echoes"] == .array([.object(["kind": .string("bolus"), "units": .int(4), "t": .int(Int64(taken.timeIntervalSince1970))])]))
@@ -486,6 +502,52 @@ extension TestClientProtocol {
                 .run(ServerConfiguration(databaseURL: testDatabaseURL), logger: testLogger)
             try await run()
             #expect(await fake.liveFoods.count == 2)
+        }
+    }
+
+    @Test func penDosesArriveUnderTheAppsIdsAndOnesGoneFromGlookoBecomeTombstones() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            let first = clock.now.addingTimeInterval(-3 * 3600), second = clock.now.addingTimeInterval(-2 * 3600)
+            await fake.configure {
+                $0.penDoses = [("bolus", oslo.format(first), 4), ("bolus", oslo.format(second), 2)]
+                $0.cgm = [(oslo.format(first), 14_400)]
+            }
+            try await run()
+            let uri = "/v1/doses?from=\(Int(first.timeIntervalSince1970) - 60)"
+            var doses = try await client.decode(DosesReply.self, .get, uri, token: account.token).doses
+            let appId = InsulinDose(kind: .bolus, units: 4, timestamp: oslo.parse(oslo.format(first))!, insulinName: "Novorapid®", deviceName: "NovoPen 6").id
+            #expect(doses.count == 2)
+            #expect(doses.contains { $0.id == appId && $0.deleted != true })
+            let readings = try await client.decode(ReadingsReply.self, .get, "/v1/readings?from=\(Int(first.timeIntervalSince1970) - 60)", token: account.token)
+            #expect(readings.readings.map { ($0.v * 10).rounded() } == [80])
+
+            await fake.configure { $0.penDoses.removeFirst() }
+            clock.advance(300)
+            try await run()
+            doses = try await client.decode(DosesReply.self, .get, uri, token: account.token).doses
+            #expect(doses.first { $0.id == appId }?.deleted == true)
+            #expect(doses.filter { $0.deleted != true }.count == 1)
+        }
+    }
+
+    @Test func glookoErrorsAreRetriedQuietlyAndTheNextRunCatchesUp() async throws {
+        let fake = FakeGlooko()
+        let clock = TestClock()
+        try await withBridge(fake, clock: clock) { run, account, client in
+            await fake.configure {
+                $0.penDoses = [("bolus", oslo.format(clock.now.addingTimeInterval(-600)), 3)]
+                $0.graphFailures = 1
+            }
+            try await run()
+            let uri = "/v1/doses?from=\(Int(clock.now.timeIntervalSince1970) - 3600)"
+            #expect(try await client.decode(DosesReply.self, .get, uri, token: account.token).doses.isEmpty)
+            #expect(try await client.record("glookoBridge", "status", token: account.token)?.payload == .object(["state": .string("ok")]))
+
+            clock.advance(300)
+            try await run()
+            #expect(try await client.decode(DosesReply.self, .get, uri, token: account.token).doses.count == 1)
         }
     }
 

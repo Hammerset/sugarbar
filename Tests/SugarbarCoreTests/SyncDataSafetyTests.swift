@@ -29,10 +29,6 @@ private final class InterleavedHistoryStore: HistoryStore, @unchecked Sendable {
     func allDoses() -> [InsulinDose] { base.allDoses() }
     func doseDeletions() -> [DoseDeletion] { base.doseDeletions() }
     func earliestReadingDate() -> Date? { base.earliestReadingDate() }
-    func glookoCursor() -> Date? { base.glookoCursor() }
-    func setGlookoCursor(_ date: Date) { base.setGlookoCursor(date) }
-    func lastGlookoReread() -> Date? { base.lastGlookoReread() }
-    func setLastGlookoReread(_ date: Date) { base.setLastGlookoReread(date) }
     func glookoEchoes() -> Set<GlookoEcho> { base.glookoEchoes() }
     func setGlookoEchoes(_ echoes: Set<GlookoEcho>) { base.setGlookoEchoes(echoes) }
     func glookoZones() -> GlookoZones { base.glookoZones() }

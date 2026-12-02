@@ -33,6 +33,8 @@ actor GlookoBridge: Service {
     static let signInRetry: TimeInterval = 30 * 60
     static let echoTolerance: TimeInterval = 60
     static let lock: Int32 = 3
+    /// Transient Glooko failures in a row (one per run) before the apps hear of them and runs back off.
+    static let quietFailures = 6
 
     private let db: PostgresClient
     private let logger: Logger
@@ -115,12 +117,16 @@ actor GlookoBridge: Service {
             try await db.withTransaction(logger: logger) { connection in
                 guard try await Self.tryLock(accountId: id, on: connection, logger: self.logger),
                       var account = try await self.account(id),
-                      account.enabled || account.state != nil
+                      account.enabled || account.state != nil || self.hasCredentials(account.name)
                 else { return }
                 if account.state == nil { account.state = try await self.createState(for: account) }
                 try await self.process(&account)
             }
         }
+    }
+
+    private func hasCredentials(_ accountName: String) -> Bool {
+        (try? configuration.credentialsFile.map(GlookoCredentialsFile.init(path:))?.load()[accountName]) != nil
     }
 
     /// One cycle per account at a time, across instances and overlapping ticks: whoever holds this
@@ -231,34 +237,35 @@ actor GlookoBridge: Service {
         }
         try await followRecords(account, &state, wallClock: wallClock)
 
-        guard account.enabled else {
-            return try await finish(account.id, &state, summary: ("off", nil))
-        }
         let credentials: GlookoCredentials?
         do {
             credentials = try configuration.credentialsFile.map(GlookoCredentialsFile.init(path:))?.load()[account.name]
         } catch {
-            return try await finish(account.id, &state, summary: ("noLogin", "The Glooko login file on the server cannot be read"))
+            return try await finish(account.id, &state, summary: account.enabled ? ("noLogin", "The Glooko login file on the server cannot be read") : ("off", nil))
         }
         guard let credentials else {
-            return try await finish(account.id, &state, summary: ("noLogin", "Set the Glooko login on the server: sugarbar-server set-glooko \(account.name) <email>"))
+            return try await finish(account.id, &state, summary: account.enabled ? ("noLogin", "Set the Glooko login on the server: sugarbar-server set-glooko \(account.name) <email>") : ("off", nil))
         }
-        if let reason = state.pausedReason {
+        if account.enabled, let reason = state.pausedReason {
             return try await finish(account.id, &state, summary: ("paused", reason))
         }
         if let retryAt = state.retryAt, retryAt > now() { return try await saveState(account.id, state) }
 
         let client = client(for: account.id, credentials: credentials)
-        var summary: (String, String?) = ("ok", nil)
+        // With sending off the summary stays "off" whatever happens: `wasOff` depends on it.
+        var summary: (String, String?)? = account.enabled ? ("ok", nil) : ("off", nil)
         do {
             let readDue = lastRead[account.id].map { now().timeIntervalSince($0) >= configuration.readInterval } ?? true
-            // A manual Dose is checked against Glooko before its first write, so one already there is never doubled.
-            if try await hasUnsentManualDose(account.id) || readDue {
-                try await removeSuperseded(account.id, client: client, wallClock: wallClock)
+            if account.enabled {
+                // A manual Dose is checked against Glooko before its first write, so one already there is never doubled.
+                if try await hasUnsentManualDose(account.id) || readDue {
+                    try await removeSuperseded(account.id, client: client, wallClock: wallClock)
+                }
+                try await push(account.id, client: client, wallClock: wallClock)
             }
-            try await push(account.id, client: client, wallClock: wallClock)
             if readDue {
                 try await importFoods(account.id, &state, client: client, wallClock: wallClock)
+                try await GlookoHistoryImport(accountId: account.id, db: db, logger: logger, client: client, wallClock: wallClock, now: now()).run()
                 lastRead[account.id] = now()
             }
             state.failures = 0
@@ -269,17 +276,28 @@ actor GlookoBridge: Service {
             case .signInFailed:
                 clients[account.id] = nil
                 state.retryAt = now().addingTimeInterval(Self.signInRetry)
-                summary = ("signInFailed", error.message)
+                if account.enabled { summary = ("signInFailed", error.message) }
             case .transient:
+                // Glooko often answers 5xx for a while; the next run re-reads what this one missed.
                 state.failures += 1
-                state.retryAt = now().addingTimeInterval(Self.backoff(attempts: state.failures))
-                summary = ("retrying", error.message)
+                if state.failures > Self.quietFailures {
+                    state.retryAt = now().addingTimeInterval(Self.backoff(attempts: state.failures - Self.quietFailures))
+                    if account.enabled { summary = ("retrying", error.message) }
+                } else {
+                    summary = nil
+                }
             case .refused, .unexpected, .sessionExpired, .rejected:
-                state.pausedReason = error.message + ". Sending is paused; switch Send to Glooko off and on to try again."
-                state.pausedSettingsAt = account.settingsUpdatedAt
-                summary = ("paused", state.pausedReason)
+                if account.enabled {
+                    state.pausedReason = error.message + ". Sending is paused; switch Send to Glooko off and on to try again."
+                    state.pausedSettingsAt = account.settingsUpdatedAt
+                    summary = ("paused", state.pausedReason)
+                } else {
+                    state.failures += 1
+                    state.retryAt = now().addingTimeInterval(Self.backoff(attempts: state.failures))
+                }
             }
         }
+        guard let summary else { return try await saveState(account.id, state) }
         try await finish(account.id, &state, summary: summary)
     }
 
@@ -393,8 +411,13 @@ actor GlookoBridge: Service {
                     try await saveAndPublish(accountId, &link)
                 }
                 let fingerprint = link.desiredFingerprint
+                // Glooko's own meal entry is left as the Glooko app made it.
+                let mealRecord = link.collection == "foods" && link.origin == "sugarbar"
+                    ? GlookoItems.mealRecord(for: link.desired, wallClock: wallClock, now: now()) : nil
                 do {
+                    if let mealRecord, !link.desired.isDeleted { try await client.put(collection: "meals", items: [mealRecord]) }
                     try await client.put(collection: link.collection, items: [GlookoItems.wire(link.desired, now: now())])
+                    if let mealRecord, link.desired.isDeleted { try await client.put(collection: "meals", items: [mealRecord]) }
                 } catch let error as GlookoError {
                     link.lastError = error.message
                     link.attempts += 1
@@ -642,7 +665,7 @@ actor GlookoBridge: Service {
         guard food.softDeleted != true else { return }
         let id = UUID()
         guard let payload = GlookoItems.mealPayload(id: id, food: food, wallClock: wallClock),
-              let item = GlookoItems.item(sourceKind: GlookoItems.mealKind, payload: payload, guid: food.guid, mealGuid: nil, wallClock: wallClock)
+              let item = GlookoItems.item(sourceKind: GlookoItems.mealKind, payload: payload, guid: food.guid, mealGuid: food.mealGuid, wallClock: wallClock)
         else { return }
         try batch.append(kind: GlookoItems.mealKind, id: id.uuidString, updatedAt: date, deleted: false, payload: payload)
         var link = GlookoLink(sourceKind: GlookoItems.mealKind, sourceId: id.uuidString, guid: food.guid, origin: "glooko", desired: item, eventAt: item.eventAt)

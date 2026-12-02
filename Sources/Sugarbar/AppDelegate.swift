@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         ForegroundNotificationPresenter.shared.install()
-        removeStoredClaudeAPIKey()
+        removeRetiredSecrets()
         statusItemController = StatusItemController(
             model: model,
             onLogMeal: { [weak self] in self?.openMealLog(mode: .log) },
