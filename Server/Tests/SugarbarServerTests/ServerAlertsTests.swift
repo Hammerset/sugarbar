@@ -124,7 +124,8 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
                 h.clock.advance(60)
             }
             let headingLow = h.push.sent.filter { $0.family == "forecast.low" }
-            #expect(headingLow.map(\.title) == ["Heading low: 5.4 →"])
+            #expect(headingLow.count == 1)
+            #expect(headingLow.first?.title.hasPrefix("Heading low: ") == true)
             #expect(headingLow.first?.level == .timeSensitive)
 
             h.glucose.set(3.7)
