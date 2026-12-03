@@ -116,7 +116,8 @@ struct PanelView: View {
             .buttonStyle(.plain)
             if showsDetails {
                 GlanceDetails(
-                    windowLabel: window.label,
+                    window: window,
+                    now: model.now,
                     readings: series,
                     doses: model.chartDoses(window: window),
                     meals: model.chartMeals(window: window),
@@ -126,8 +127,7 @@ struct PanelView: View {
                     suggestions: suggestions,
                     onAccept: model.acceptSuggestion,
                     onDismiss: model.dismissSuggestion,
-                    onOpenMeal: onPlanMeal,
-                    forecastReview: model.forecastReview
+                    onOpenMeal: onPlanMeal
                 )
                 .font(.callout)
             }

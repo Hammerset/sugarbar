@@ -89,6 +89,10 @@ struct TherapySettingsSection: View {
                 .foregroundStyle(.secondary)
         }
 
+        Section(ForecastAccuracyRows.header) {
+            ForecastAccuracyRows(review: model.forecastReview)
+        }
+
         Section {
             ForecastLearningRows(learning: model.forecastReview?.learning)
         } header: {
