@@ -8,6 +8,7 @@ import struct SugarbarCore.AlertSettings
 import struct SugarbarCore.GraphSnapshot
 import enum SugarbarCore.LibreLinkUpError
 import struct SugarbarCore.Reading
+import struct SugarbarCore.TherapySettings
 import Synchronization
 import Testing
 @testable import SugarbarServer
@@ -110,6 +111,26 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
             try await h.run()
             #expect(h.push.sent.map(\.title).last == "Low: 3.6 →")
             #expect(h.push.sent.count == 3)
+        }
+    }
+
+    @Test func aForecastLowPushesOnceBeforeTheLowAndTheLowStillPushes() async throws {
+        try await withAlerts { h in
+            let therapy = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)))
+            _ = try await h.client.sync(token: h.token, changes: [Change(kind: "therapy", id: "default", updatedAt: iso(0), payload: therapy)])
+            for value in stride(from: 6.4, through: 4.8, by: -0.2) {
+                h.glucose.set(value)
+                try await h.run()
+                h.clock.advance(60)
+            }
+            let headingLow = h.push.sent.filter { $0.family == "forecast.low" }
+            #expect(headingLow.map(\.title) == ["Heading low: 5.4 →"])
+            #expect(headingLow.first?.level == .timeSensitive)
+
+            h.glucose.set(3.7)
+            try await h.run()
+            #expect(h.push.sent.last?.title == "Low: 3.7 →")
+            #expect(h.push.sent.filter { $0.family == "forecast.low" }.count == 1)
         }
     }
 

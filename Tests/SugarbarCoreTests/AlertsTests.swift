@@ -162,6 +162,24 @@ import Testing
         return settings
     }
 
+    /// Falls in a straight line from `value` to 3.85 at `lowIn` minutes from now, then levels off; flat without `lowIn`.
+    private func headingLow(
+        from value: Double, lowIn: Double?, at date: Date? = nil, hasRecentReadings: Bool = true, highIn: Double? = nil
+    ) -> Forecast {
+        let now = date ?? self.now
+        let anchor = now.addingTimeInterval(-60)
+        let points = stride(from: 0.0, through: 180, by: 5).map { minutes -> ForecastPoint in
+            let date = anchor.addingTimeInterval(minutes * 60)
+            guard let lowIn else { return ForecastPoint(date: date, value: value) }
+            let fraction = min(1, date.timeIntervalSince(now) / (lowIn * 60))
+            return ForecastPoint(date: date, value: value - (value - 3.85) * max(0, fraction))
+        }
+        return Forecast(
+            points: points, insulinOnBoard: 0, carbsOnBoard: 0, lowCrossing: nil,
+            highCrossing: highIn.map { now.addingTimeInterval($0 * 60) }, hasRecentReadings: hasRecentReadings
+        )
+    }
+
     private func conditions(
         value: Double,
         lowIn: Double? = nil,
@@ -170,13 +188,7 @@ import Testing
         alerting: Set<String> = []
     ) -> [AlertCondition] {
         let latest = Reading(value: value, timestamp: now.addingTimeInterval(-60), trend: .falling)
-        let forecast = Forecast(
-            points: [ForecastPoint(date: latest.timestamp, value: value)],
-            insulinOnBoard: 0,
-            carbsOnBoard: 0,
-            lowCrossing: lowIn.map { now.addingTimeInterval($0 * 60) },
-            highCrossing: highIn.map { now.addingTimeInterval($0 * 60) }
-        )
+        let forecast = headingLow(from: value, lowIn: lowIn, highIn: highIn)
         return forecastAlertConditions(
             forecast: forecast, latest: latest, now: now, thresholds: .standard,
             settings: settings ?? self.settings, alerting: alerting
@@ -208,11 +220,12 @@ import Testing
     @Test func aMealPlanStillAheadDoesNotHideHeadingLow() throws {
         let therapy = TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)
         let latest = Reading(value: 7, timestamp: now, trend: .notDetermined)
+        let earlier = [10.0, 5].map { Reading(value: 7, timestamp: now.addingTimeInterval(-$0 * 60), trend: .notDetermined) }
         let preBolus = InsulinDose(kind: .bolus, units: 6, timestamp: now.addingTimeInterval(-45 * 60), insulinName: nil, deviceName: nil)
         let plan = Meal(timestamp: now.addingTimeInterval(15 * 60), carbsGrams: 60, summary: "Dinner", state: .planned)
         func run(_ meals: [Meal]) throws -> Forecast {
             try #require(forecast(
-                readings: [latest], doses: [preBolus], meals: meals, therapy: therapy,
+                readings: earlier + [latest], doses: [preBolus], meals: meals, therapy: therapy,
                 thresholds: .standard, sensorActivation: nil, now: now
             ))
         }
@@ -236,10 +249,7 @@ import Testing
         var all = Settings.default
         all.alerts = settings
         let latest = Reading(value: 4.6, timestamp: now.addingTimeInterval(-60), trend: .falling)
-        let headingLow = Forecast(
-            points: [ForecastPoint(date: latest.timestamp, value: 4.6)], insulinOnBoard: 0, carbsOnBoard: 0,
-            lowCrossing: now.addingTimeInterval(10 * 60), highCrossing: nil
-        )
+        let headingLow = headingLow(from: 4.6, lowIn: 10)
         func decide(_ forecast: Forecast?, state: AlertState, at date: Date) -> AlertDecision {
             alertDecision(latest: latest, sensorActivation: nil, forecast: forecast, settings: all, state: state, now: date)
         }
@@ -253,7 +263,85 @@ import Testing
 
     @Test func staysOnPastTheLeadOnceWarned() {
         #expect(conditions(value: 4.6, lowIn: 40, alerting: [ForecastAlertFamily.low]).count == 1)
-        #expect(conditions(value: 4.6, lowIn: 70, alerting: [ForecastAlertFamily.low]).isEmpty)
+        #expect(conditions(value: 4.6, lowIn: 120, alerting: [ForecastAlertFamily.low]).isEmpty)
+    }
+
+    @Test func usesItsOwnThresholdWhenSet() {
+        var settings = settings
+        settings.predictedLowThreshold = 4.5
+        let early = conditions(value: 6, lowIn: 40, settings: settings)
+        #expect(early.first?.body.hasPrefix("Predicted below 4.5 in about") == true)
+        #expect(conditions(value: 6, lowIn: 40).isEmpty)
+    }
+
+    private func decide(
+        value: Double, forecast: Forecast?, state: AlertState, at minutes: Double, settings: AlertSettings? = nil
+    ) -> AlertDecision {
+        var all = Settings.default
+        all.alerts = settings ?? self.settings
+        let date = now.addingTimeInterval(minutes * 60)
+        let latest = Reading(value: value, timestamp: date.addingTimeInterval(-60), trend: .falling)
+        return alertDecision(latest: latest, sensorActivation: nil, forecast: forecast, settings: all, state: state, now: date)
+    }
+
+    @Test func headingLowFiresOnceForAnEpisodeAndAgainAfterItClears() {
+        let warned = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20), state: AlertState(), at: 0)
+        #expect(warned.notifications.map(\.title) == ["Heading low: 5.0 ↘"])
+        let later = decide(value: 4.6, forecast: headingLow(from: 4.6, lowIn: 15, at: now + 3600), state: warned.state, at: 60)
+        #expect(later.notifications.isEmpty && later.resolvedFamilies.isEmpty)
+
+        let hovering = decide(value: 4.6, forecast: headingLow(from: 4.0, lowIn: nil, at: now + 3660), state: later.state, at: 61)
+        #expect(hovering.notifications.isEmpty && hovering.resolvedFamilies.isEmpty)
+
+        let recovered = decide(value: 6, forecast: headingLow(from: 6, lowIn: nil, at: now + 3720), state: hovering.state, at: 62)
+        #expect(recovered.resolvedFamilies == [ForecastAlertFamily.low])
+        let again = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20, at: now + 3780), state: recovered.state, at: 63)
+        #expect(again.notifications.map(\.reason) == [.entered])
+    }
+
+    @Test func headingLowRepeatsOnlyWhenAskedTo() {
+        var repeating = settings
+        repeating.predictedLowRepeats = true
+        let warned = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20), state: AlertState(), at: 0, settings: repeating)
+        let repeated = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20, at: now + 1200), state: warned.state, at: 20, settings: repeating)
+        #expect(repeated.notifications.map(\.title) == ["Still heading low: 5.0 ↘"])
+    }
+
+    @Test func headingLowWaitsForEnoughRecentReadings() {
+        let thin = headingLow(from: 5, lowIn: 20, hasRecentReadings: false)
+        let quiet = decide(value: 5, forecast: thin, state: AlertState(), at: 0)
+        #expect(quiet.notifications.isEmpty)
+
+        let warned = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20), state: AlertState(), at: 0)
+        let recovering = headingLow(from: 7, lowIn: nil, at: now + 60, hasRecentReadings: false)
+        let held = decide(value: 7, forecast: recovering, state: warned.state, at: 1)
+        #expect(held.resolvedFamilies.isEmpty && held.state == warned.state)
+    }
+
+    @Test func staleDataNeitherWarnsNorClears() {
+        var all = Settings.default
+        all.alerts = settings
+        let stale = Reading(value: 5, timestamp: now.addingTimeInterval(-10 * 60), trend: .falling)
+        let decision = alertDecision(
+            latest: stale, sensorActivation: nil, forecast: headingLow(from: 5, lowIn: 20), settings: all, state: AlertState(), now: now
+        )
+        #expect(decision.notifications.isEmpty)
+    }
+
+    @Test func aRealLowWinsAndTheEpisodeIsNotWarnedAgainAfterIt() {
+        let warned = decide(value: 4.4, forecast: headingLow(from: 4.4, lowIn: 10), state: AlertState(), at: 0)
+        let low = decide(value: 3.7, forecast: headingLow(from: 3.7, lowIn: 10, at: now + 900), state: warned.state, at: 15)
+        #expect(low.notifications.map(\.family) == [GlucoseAlertFamily.low])
+        #expect(low.state.entries[ForecastAlertFamily.low] == warned.state.entries[ForecastAlertFamily.low])
+
+        let back = decide(value: 4.0, forecast: headingLow(from: 4.0, lowIn: 10, at: now + 1500), state: low.state, at: 25)
+        #expect(back.notifications.isEmpty)
+        #expect(back.resolvedFamilies == [GlucoseAlertFamily.low])
+    }
+
+    @Test func aHeadingLowNeverHoldsBackTheLowAlert() {
+        let low = decide(value: 3.7, forecast: headingLow(from: 3.7, lowIn: 10), state: AlertState(), at: 0)
+        #expect(low.notifications.map(\.title) == ["Low: 3.7 ↘"])
     }
 
     @Test func warnsWhenAFallingTrendProjectsUnderTheThresholdWithinTheWindow() {

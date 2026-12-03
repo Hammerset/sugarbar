@@ -3,10 +3,12 @@ import SugarbarCore
 
 public struct AlertSettingsRows: View {
     @Binding private var settings: AlertSettings
+    private let lowThreshold: Double
     @State private var notificationsDenied = false
 
-    public init(settings: Binding<AlertSettings>) {
+    public init(settings: Binding<AlertSettings>, lowThreshold: Double) {
         _settings = settings
+        self.lowThreshold = lowThreshold
     }
 
     public static let footer = "Alerts only fire when a fresh Reading arrives, so they can be late or missed if the device sleeps, goes offline or LibreLinkUp lags. Keep your sensor app's own alarms on."
@@ -41,11 +43,18 @@ public struct AlertSettingsRows: View {
             Toggle("Warn when heading low", isOn: $settings.predictsLow)
             if settings.predictsLow {
                 Stepper(
+                    "Below \(formatMmolPerL(predictedLowThreshold.wrappedValue)) mmol/L",
+                    value: predictedLowThreshold,
+                    in: AlertSettings.predictedLowThresholdRange,
+                    step: 0.1
+                )
+                Stepper(
                     "Up to \(minutes(settings.predictedLowLead)) min ahead",
                     value: minutesBinding(\.predictedLowLead),
                     in: leadRange,
                     step: 5
                 )
+                Toggle("Repeat while heading low", isOn: $settings.predictedLowRepeats)
             }
             Toggle("Warn when heading high", isOn: $settings.predictsHigh)
             if settings.predictsHigh {
@@ -101,6 +110,17 @@ public struct AlertSettingsRows: View {
         Binding(
             get: { minutes(settings[keyPath: keyPath]) },
             set: { settings[keyPath: keyPath] = TimeInterval($0 * 60) }
+        )
+    }
+
+    /// Set back to the low threshold, it follows that threshold again.
+    private var predictedLowThreshold: Binding<Double> {
+        Binding(
+            get: { settings.predictedLowThreshold ?? lowThreshold },
+            set: { value in
+                let rounded = (value * 10).rounded() / 10
+                settings.predictedLowThreshold = abs(rounded - lowThreshold) < 0.05 ? nil : rounded
+            }
         )
     }
 

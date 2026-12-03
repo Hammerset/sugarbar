@@ -28,6 +28,10 @@ public struct AlertSettings: Equatable, Sendable, Codable {
     public var predictsLow: Bool
     /// How far ahead a Forecast crossing of the low threshold warns.
     public var predictedLowLead: TimeInterval
+    /// Nil follows `Thresholds.low`.
+    public var predictedLowThreshold: Double?
+    /// Off: one Heading low per episode.
+    public var predictedLowRepeats: Bool
     public var predictsHigh: Bool
     public var predictedHighLead: TimeInterval
     /// Warn when the CGM trend projects glucose under `fallingFastThreshold` within `fallingFastWindow`.
@@ -43,6 +47,8 @@ public struct AlertSettings: Equatable, Sendable, Codable {
         snoozedUntil: Date? = nil,
         predictsLow: Bool = true,
         predictedLowLead: TimeInterval = 30 * 60,
+        predictedLowThreshold: Double? = nil,
+        predictedLowRepeats: Bool = false,
         predictsHigh: Bool = false,
         predictedHighLead: TimeInterval = 60 * 60,
         predictsFallingFast: Bool = true,
@@ -56,6 +62,8 @@ public struct AlertSettings: Equatable, Sendable, Codable {
         self.snoozedUntil = snoozedUntil
         self.predictsLow = predictsLow
         self.predictedLowLead = predictedLowLead
+        self.predictedLowThreshold = predictedLowThreshold
+        self.predictedLowRepeats = predictedLowRepeats
         self.predictsHigh = predictsHigh
         self.predictedHighLead = predictedHighLead
         self.predictsFallingFast = predictsFallingFast
@@ -73,11 +81,12 @@ public struct AlertSettings: Equatable, Sendable, Codable {
     public static let repeatIntervalRange: ClosedRange<TimeInterval> = (5 * 60)...(4 * 60 * 60)
     public static let predictionLeadRange: ClosedRange<TimeInterval> = (10 * 60)...(120 * 60)
     public static let fallingFastThresholdRange: ClosedRange<Double> = 3.9...7.0
+    public static let predictedLowThresholdRange: ClosedRange<Double> = 3.0...7.0
     public static let fallingFastWindowRange: ClosedRange<TimeInterval> = (10 * 60)...(45 * 60)
 
     private enum CodingKeys: String, CodingKey {
         case isEnabled, enabledLevels, lowRepeatInterval, highRepeatInterval, snoozedUntil
-        case predictsLow, predictedLowLead, predictsHigh, predictedHighLead
+        case predictsLow, predictedLowLead, predictedLowThreshold, predictedLowRepeats, predictsHigh, predictedHighLead
         case predictsFallingFast, fallingFastThreshold, fallingFastWindow
     }
 
@@ -94,6 +103,10 @@ public struct AlertSettings: Equatable, Sendable, Codable {
             try container.decodeIfPresent(TimeInterval.self, forKey: .predictedLowLead) ?? fallback.predictedLowLead,
             to: Self.predictionLeadRange
         )
+        predictedLowThreshold = try container.decodeIfPresent(Double.self, forKey: .predictedLowThreshold).map {
+            min(max($0, Self.predictedLowThresholdRange.lowerBound), Self.predictedLowThresholdRange.upperBound)
+        }
+        predictedLowRepeats = try container.decodeIfPresent(Bool.self, forKey: .predictedLowRepeats) ?? fallback.predictedLowRepeats
         predictsHigh = try container.decodeIfPresent(Bool.self, forKey: .predictsHigh) ?? fallback.predictsHigh
         predictedHighLead = Self.clamped(
             try container.decodeIfPresent(TimeInterval.self, forKey: .predictedHighLead) ?? fallback.predictedHighLead,
@@ -289,6 +302,9 @@ public enum ForecastAlertFamily {
     public static let all: Set<String> = [low, high, fallingFast]
 }
 
+/// How far above its threshold the Forecast must recover before a Heading low clears.
+public let predictedLowClearMargin = 0.2
+
 /// Early warnings when the Forecast crosses the low threshold within `predictedLowLead`
 /// or the high threshold within `predictedHighLead`, and when a falling CGM trend projects
 /// glucose under `fallingFastThreshold` within `fallingFastWindow`. The two low warnings read the Forecast
@@ -317,17 +333,11 @@ public func forecastAlertConditions(
     }
 
     var conditions: [AlertCondition] = []
-    if settings.predictsLow, band != .low, band != .urgentLow,
-       let minutes = minutesUntil(forecast.lowWarningCrossing, family: ForecastAlertFamily.low, lead: settings.predictedLowLead) {
-        conditions.append(AlertCondition(
-            family: ForecastAlertFamily.low,
-            rank: 0,
-            repeatInterval: settings.lowRepeatInterval,
-            title: "Heading low: \(reading)",
-            repeatTitle: "Still heading low: \(reading)",
-            body: "Predicted below \(formatMmolPerL(thresholds.low)) in about \(minutes) min. Check, and consider carbs.",
-            isUrgent: false
-        ))
+    if let condition = predictedLowCondition(
+        forecast: forecast, band: band, reading: reading, now: now, thresholds: thresholds, settings: settings,
+        isAlerting: alerting.contains(ForecastAlertFamily.low)
+    ) {
+        conditions.append(condition)
     }
     let fallingFastWindow = settings.fallingFastWindow * (alerting.contains(ForecastAlertFamily.fallingFast) ? 2 : 1)
     if settings.predictsFallingFast, band != .low, band != .urgentLow,
@@ -357,6 +367,46 @@ public func forecastAlertConditions(
         ))
     }
     return conditions
+}
+
+/// Enters on a crossing within the lead; once alerting, stays on until the Forecast keeps
+/// `predictedLowClearMargin` above the threshold for twice the lead, so an edge case does not flap.
+private func predictedLowCondition(
+    forecast: Forecast,
+    band: Band,
+    reading: String,
+    now: Date,
+    thresholds: Thresholds,
+    settings: AlertSettings,
+    isAlerting: Bool
+) -> AlertCondition? {
+    guard settings.predictsLow, band != .low, band != .urgentLow, forecast.hasRecentReadings else { return nil }
+    let threshold = settings.predictedLowThreshold ?? thresholds.low
+    let window = settings.predictedLowLead * (isAlerting ? 2 : 1)
+    let crossing = forecast.lowWarningCrossing(below: threshold, within: window)
+    if crossing == nil {
+        guard isAlerting, let lowest = forecast.lowestWarningValue(within: window),
+              lowest < threshold + predictedLowClearMargin else { return nil }
+    }
+    let outlook = crossing.map {
+        "Predicted below \(formatMmolPerL(threshold)) in about \(max(5, Int((max(0, $0.timeIntervalSince(now)) / 300).rounded()) * 5)) min."
+    } ?? "Predicted to stay near \(formatMmolPerL(threshold))."
+    return AlertCondition(
+        family: ForecastAlertFamily.low,
+        rank: 0,
+        repeatInterval: settings.predictedLowRepeats ? settings.lowRepeatInterval : .infinity,
+        title: "Heading low: \(reading)",
+        repeatTitle: "Still heading low: \(reading)",
+        body: "\(outlook) Check, and consider carbs.",
+        isUrgent: false
+    )
+}
+
+/// Why a Heading low neither fires nor clears this poll: thin data, or a real low that its Alert covers.
+private func predictedLowIsHeld(forecast: Forecast?, latest: Reading?, thresholds: Thresholds, settings: AlertSettings) -> Bool {
+    guard settings.isEnabled, settings.predictsLow, let forecast, let latest else { return false }
+    let band = Band(mmolPerL: latest.value, thresholds: thresholds)
+    return !forecast.hasRecentReadings || band == .low || band == .urgentLow
 }
 
 /// Glucose Alerts and Early Warnings for one poll. With a live Reading but no Forecast, the
@@ -390,7 +440,10 @@ public func alertDecision(
         state: state,
         now: now,
         snoozedUntil: settings.alerts.snoozedUntil,
-        holding: settings.alerts.isEnabled && forecast == nil ? ForecastAlertFamily.all : []
+        holding: settings.alerts.isEnabled && forecast == nil
+            ? ForecastAlertFamily.all
+            : predictedLowIsHeld(forecast: forecast, latest: latest, thresholds: settings.thresholds, settings: settings.alerts)
+            ? [ForecastAlertFamily.low] : []
     )
 }
 

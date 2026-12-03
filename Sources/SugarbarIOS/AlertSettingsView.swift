@@ -16,7 +16,7 @@ struct AlertSettingsView: View {
     var body: some View {
         Form {
             Section {
-                AlertSettingsRows(settings: $alerts)
+                AlertSettingsRows(settings: $alerts, lowThreshold: model.settings.thresholds.low)
             } footer: {
                 Text(AlertSettingsRows.footer)
             }

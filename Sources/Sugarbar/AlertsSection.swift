@@ -13,7 +13,7 @@ struct AlertsSection: View {
 
     var body: some View {
         Section {
-            AlertSettingsRows(settings: $alerts)
+            AlertSettingsRows(settings: $alerts, lowThreshold: model.settings.thresholds.low)
         } header: {
             Text("Alerts")
         } footer: {
