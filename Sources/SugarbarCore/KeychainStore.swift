@@ -59,15 +59,19 @@ public final class KeychainStore: CredentialStore, @unchecked Sendable {
     }
 
     private func write(service: String, account: String, data: Data) throws {
+        try add(service: service, account: account, data: data)
+        #if os(macOS)
+        removeLegacyItem(service: service)
+        #endif
+    }
+
+    private func add(service: String, account: String, data: Data) throws {
         try deleteItem(service: service, legacy: false)
         var attributes = baseQuery(service: service, legacy: false)
         attributes[kSecAttrAccount as String] = account
         attributes[kSecValueData as String] = data
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else { throw KeychainError(status: status) }
-        #if os(macOS)
-        removeLegacyItem(service: service)
-        #endif
     }
 
     private func delete(service: String) throws {
@@ -112,13 +116,13 @@ public final class KeychainStore: CredentialStore, @unchecked Sendable {
 
     #if os(macOS)
     /// Mac builds before team signing kept items in the file-based login keychain, whose ACL names a
-    /// binary hash; reading one there may prompt once, after which the copy lives in the data-protection keychain.
+    /// binary hash, so reading one may prompt once. The legacy copy stays so an older build still finds it.
     private func migrateLegacyItem(service: String) throws -> (account: String?, data: Data)? {
         guard legacyItemExists(service: service),
               let item = try copy(service: service, wantsAccount: true, legacy: true)
         else { return nil }
         do {
-            try write(service: service, account: item.account ?? "", data: item.data)
+            try add(service: service, account: item.account ?? "", data: item.data)
         } catch {
             logDiagnostic("migrateKeychainItem", error)
         }
