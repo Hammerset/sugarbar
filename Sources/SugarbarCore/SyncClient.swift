@@ -93,10 +93,11 @@ public struct SyncClient: Sendable {
         public let result: String
     }
 
-    /// Asks the server to push a test alert to every device of the account.
-    public func sendTestPush() async throws -> [PushTestResult] {
+    /// Asks the server to push a test alert to every device of the account; `headingLow` sends a marked Heading low.
+    public func sendTestPush(headingLow: Bool = false) async throws -> [PushTestResult] {
         struct Reply: Decodable { let results: [PushTestResult] }
-        let reply: Reply = try await send("POST", "v1/push/test", body: Empty())
+        struct Body: Encodable { let kind: String? }
+        let reply: Reply = try await send("POST", "v1/push/test", body: Body(kind: headingLow ? "headingLow" : nil))
         return reply.results
     }
 

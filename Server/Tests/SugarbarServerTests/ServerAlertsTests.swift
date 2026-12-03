@@ -8,6 +8,8 @@ import struct SugarbarCore.AlertSettings
 import struct SugarbarCore.GraphSnapshot
 import enum SugarbarCore.LibreLinkUpError
 import struct SugarbarCore.Reading
+import struct SugarbarCore.Settings
+import struct SugarbarCore.TherapySettings
 import Synchronization
 import Testing
 @testable import SugarbarServer
@@ -113,6 +115,27 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
         }
     }
 
+    @Test func aForecastLowPushesOnceBeforeTheLowAndTheLowStillPushes() async throws {
+        try await withAlerts { h in
+            let therapy = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)))
+            _ = try await h.client.sync(token: h.token, changes: [Change(kind: "therapy", id: "default", updatedAt: iso(0), payload: therapy)])
+            for value in stride(from: 6.4, through: 4.8, by: -0.2) {
+                h.glucose.set(value)
+                try await h.run()
+                h.clock.advance(60)
+            }
+            let headingLow = h.push.sent.filter { $0.family == "forecast.low" }
+            #expect(headingLow.count == 1)
+            #expect(headingLow.first?.title.hasPrefix("Heading low: ") == true)
+            #expect(headingLow.first?.level == .timeSensitive)
+
+            h.glucose.set(3.7)
+            try await h.run()
+            #expect(h.push.sent.last?.title == "Low: 3.7 →")
+            #expect(h.push.sent.filter { $0.family == "forecast.low" }.count == 1)
+        }
+    }
+
     @Test func anAlertNoDeviceTookIsSentAgainAndTheStatusSaysPushIsFailingUntilOneGetsThrough() async throws {
         try await withAlerts { h in
             h.glucose.set(3.2)
@@ -178,6 +201,18 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
             #expect(removed.removed == 1)
         }
     }
+}
+
+@Test func aTestHeadingLowIsTheRealAlertMarkedAsATest() {
+    var settings = SugarbarCore.Settings.default
+    #expect(PushDevices.headingLowTest(settings: settings, now: Date()) == PushMessage(
+        title: "TEST · Heading low: 5.4 ↘",
+        body: "Predicted below 3.9 in about 10 min. Check, and consider carbs.",
+        family: "forecast.low",
+        level: .timeSensitive
+    ))
+    settings.alerts.predictedLowThreshold = 4.5
+    #expect(PushDevices.headingLowTest(settings: settings, now: Date()).body.hasPrefix("Predicted below 4.5"))
 }
 
 struct RemovedReply: Decodable { let removed: Int }

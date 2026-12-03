@@ -16,7 +16,7 @@ struct AlertSettingsView: View {
     var body: some View {
         Form {
             Section {
-                AlertSettingsRows(settings: $alerts)
+                AlertSettingsRows(settings: $alerts, lowThreshold: model.settings.thresholds.low)
             } footer: {
                 Text(AlertSettingsRows.footer)
             }
@@ -24,6 +24,8 @@ struct AlertSettingsView: View {
                 Text(serverAlertsText)
                 if model.sync.isEnabled {
                     Button(isSendingTest ? "Sending…" : "Send Test Alert") { Task { await sendTest() } }
+                        .disabled(isSendingTest)
+                    Button("Send Test Heading Low") { Task { await sendTest(headingLow: true) } }
                         .disabled(isSendingTest)
                 }
                 if let testResult { Text(testResult).foregroundStyle(.secondary) }
@@ -54,13 +56,13 @@ struct AlertSettingsView: View {
         return "The server cannot send alerts right now: \(reason). This iPhone alerts on its own, which iOS only lets it do reliably while the app is open."
     }
 
-    private func sendTest() async {
+    private func sendTest(headingLow: Bool = false) async {
         isSendingTest = true
         defer { isSendingTest = false }
         await PushRegistration.registerIfNeeded(force: true)
         guard let configuration = SyncSettingsStore().configuration() else { return }
         do {
-            let results = try await SyncClient(configuration: configuration, transport: URLSessionTransport()).sendTestPush()
+            let results = try await SyncClient(configuration: configuration, transport: URLSessionTransport()).sendTestPush(headingLow: headingLow)
             testResult = results.isEmpty ? "No device is registered on the server." : results.map(\.result).joined(separator: ", ")
         } catch {
             testResult = error.sugarbarMessage

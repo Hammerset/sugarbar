@@ -81,6 +81,8 @@ public struct Forecast: Equatable, Sendable {
     public let carbAbsorptionFactor: Double
     /// Nil when no upcoming Meal Plan is counted, so `points` already are without them.
     public let withoutUpcomingPlans: ForecastWithoutUpcomingPlans?
+    /// The Readings of the last 15 minutes are dense enough to trust a predicted low; see `hasRecentReadings`.
+    public let hasRecentReadings: Bool
 
     public init(
         points: [ForecastPoint],
@@ -91,7 +93,8 @@ public struct Forecast: Equatable, Sendable {
         trendRate: Double? = nil,
         unexplainedRate: Double? = nil,
         carbAbsorptionFactor: Double = 1,
-        withoutUpcomingPlans: ForecastWithoutUpcomingPlans? = nil
+        withoutUpcomingPlans: ForecastWithoutUpcomingPlans? = nil,
+        hasRecentReadings: Bool = false
     ) {
         self.points = points
         self.insulinOnBoard = insulinOnBoard
@@ -102,6 +105,7 @@ public struct Forecast: Equatable, Sendable {
         self.unexplainedRate = unexplainedRate
         self.carbAbsorptionFactor = carbAbsorptionFactor
         self.withoutUpcomingPlans = withoutUpcomingPlans
+        self.hasRecentReadings = hasRecentReadings
     }
 
     /// Where glucose settles once every effect has finished.
@@ -118,9 +122,22 @@ public struct Forecast: Equatable, Sendable {
 
     /// The lowest value within `window` of the latest Reading, without upcoming Meal Plans.
     public func lowestWarningValue(within window: TimeInterval) -> Double? {
+        warningPoints(within: window).map(\.value).min()
+    }
+
+    /// When the Forecast within `window`, without upcoming Meal Plans, first drops below `threshold`; with the
+    /// latest Reading already under it, when it first falls `margin` further, so a flat Forecast does not count.
+    public func lowWarningEntry(below threshold: Double, margin: Double, within window: TimeInterval) -> Date? {
+        let points = warningPoints(within: window)
+        guard let anchor = points.first else { return nil }
+        if anchor.value >= threshold { return firstCrossing(points) { $0 < threshold } }
+        return points.first { $0.value < anchor.value - margin }?.date
+    }
+
+    private func warningPoints(within window: TimeInterval) -> [ForecastPoint] {
         let points = withoutUpcomingPlans?.points ?? points
-        guard let start = points.first?.date else { return nil }
-        return points.filter { $0.date.timeIntervalSince(start) <= window }.map(\.value).min()
+        guard let start = points.first?.date else { return [] }
+        return points.filter { $0.date.timeIntervalSince(start) <= window }
     }
 }
 
@@ -253,7 +270,8 @@ public func forecast(
         carbAbsorptionFactor: shown.carbFactor,
         withoutUpcomingPlans: withoutUpcoming.map { points in
             ForecastWithoutUpcomingPlans(points: points, lowCrossing: firstCrossing(points) { $0 < thresholds.low })
-        }
+        },
+        hasRecentReadings: hasRecentReadings(readings, latest: latest)
     )
 }
 
@@ -272,6 +290,16 @@ private let retrospectiveReferenceTolerance: TimeInterval = 7.5 * 60
 private let retrospectiveMinimumSpan: TimeInterval = 20 * 60
 private let retrospectiveDeadband = 0.3
 private let retrospectiveMinimumCarbEffect = 0.3
+
+/// At least 3 Readings in the 15 minutes up to `latest`, spanning 5 minutes or more with no gap over 6.
+func hasRecentReadings(_ readings: [Reading], latest: Reading) -> Bool {
+    let recent = readings
+        .filter { $0.timestamp >= latest.timestamp.addingTimeInterval(-momentumWindow) && $0.timestamp <= latest.timestamp }
+        .sorted { $0.timestamp < $1.timestamp }
+    guard recent.count >= momentumMinimumReadings, let first = recent.first,
+          latest.timestamp.timeIntervalSince(first.timestamp) >= momentumMinimumSpan else { return false }
+    return zip(recent, recent.dropFirst()).allSatisfy { $1.timestamp.timeIntervalSince($0.timestamp) <= momentumMaximumGap }
+}
 
 struct CGMTrend: Equatable {
     /// mmol/L per second.
