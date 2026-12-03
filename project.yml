@@ -40,6 +40,10 @@ targets:
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: packaging/Info.plist
         CODE_SIGN_ENTITLEMENTS: packaging/Sugarbar.entitlements
+        # Team signing keeps the code identity stable across rebuilds, so Keychain access never re-prompts.
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: LFS5XF8RYC
+        CODE_SIGN_IDENTITY: "Apple Development"
 
   SugarbarIOS:
     type: application

@@ -48,53 +48,99 @@ public final class KeychainStore: CredentialStore, @unchecked Sendable {
     }
 
     private func read(service: String, wantsAccount: Bool) throws -> (account: String?, data: Data)? {
-        var query: [String: Any] = [
+        if let item = try copy(service: service, wantsAccount: wantsAccount, legacy: false) {
+            return item
+        }
+        #if os(macOS)
+        return try migrateLegacyItem(service: service)
+        #else
+        return nil
+        #endif
+    }
+
+    private func write(service: String, account: String, data: Data) throws {
+        try deleteItem(service: service, legacy: false)
+        var attributes = baseQuery(service: service, legacy: false)
+        attributes[kSecAttrAccount as String] = account
+        attributes[kSecValueData as String] = data
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+        #if os(macOS)
+        removeLegacyItem(service: service)
+        #endif
+    }
+
+    private func delete(service: String) throws {
+        try deleteItem(service: service, legacy: false)
+        #if os(macOS)
+        if legacyItemExists(service: service) {
+            try deleteItem(service: service, legacy: true)
+        }
+        #endif
+    }
+
+    private func baseQuery(service: String, legacy: Bool) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecReturnData as String: true,
+            kSecUseDataProtectionKeychain as String: !legacy,
         ]
-        if wantsAccount {
-            query[kSecReturnAttributes as String] = true
-        }
+    }
+
+    private func copy(service: String, wantsAccount: Bool, legacy: Bool) throws -> (account: String?, data: Data)? {
+        var query = baseQuery(service: service, legacy: legacy)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecReturnData as String] = true
+        query[kSecReturnAttributes as String] = true
 
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess else { throw KeychainError(status: status) }
-
-        if wantsAccount {
-            guard let dict = result as? [String: Any],
-                  let data = dict[kSecValueData as String] as? Data
-            else { throw KeychainError(status: errSecInternalError) }
-            return (dict[kSecAttrAccount as String] as? String, data)
-        }
-
-        guard let data = result as? Data else { throw KeychainError(status: errSecInternalError) }
-        return (nil, data)
+        guard let dict = result as? [String: Any],
+              let data = dict[kSecValueData as String] as? Data
+        else { throw KeychainError(status: errSecInternalError) }
+        return (wantsAccount ? dict[kSecAttrAccount as String] as? String : nil, data)
     }
 
-    private func write(service: String, account: String, data: Data) throws {
-        try delete(service: service)
-        let attributes: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-        ]
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-    }
-
-    private func delete(service: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+    private func deleteItem(service: String, legacy: Bool) throws {
+        let status = SecItemDelete(baseQuery(service: service, legacy: legacy) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status)
         }
     }
+
+    #if os(macOS)
+    /// Mac builds before team signing kept items in the file-based login keychain, whose ACL names a
+    /// binary hash; reading one there may prompt once, after which the copy lives in the data-protection keychain.
+    private func migrateLegacyItem(service: String) throws -> (account: String?, data: Data)? {
+        guard legacyItemExists(service: service),
+              let item = try copy(service: service, wantsAccount: true, legacy: true)
+        else { return nil }
+        do {
+            try write(service: service, account: item.account ?? "", data: item.data)
+        } catch {
+            logDiagnostic("migrateKeychainItem", error)
+        }
+        return item
+    }
+
+    /// Asks for attributes only, which never triggers a Keychain password prompt.
+    private func legacyItemExists(service: String) -> Bool {
+        var query = baseQuery(service: service, legacy: true)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecReturnAttributes as String] = true
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func removeLegacyItem(service: String) {
+        guard legacyItemExists(service: service) else { return }
+        do {
+            try deleteItem(service: service, legacy: true)
+        } catch {
+            logDiagnostic("removeLegacyKeychainItem", error)
+        }
+    }
+    #endif
 }
 #endif
