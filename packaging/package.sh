@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build a release Sugarbar.app and ad-hoc-sign it (with the App Group entitlement) for personal use.
+# Build a release Sugarbar.app signed with the owner's Apple Development team, for personal use.
 # Not notarized / not for distribution.
 set -euo pipefail
 
@@ -9,7 +9,6 @@ APP_NAME="Sugarbar"
 DIST="dist"
 APP="${DIST}/${APP_NAME}.app"
 BUILD_DIR=".build/xcode"
-ENTITLEMENTS="packaging/Sugarbar.entitlements"
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   echo "error: xcodegen not found. Install it with 'brew install xcodegen' (the .xcodeproj is generated, not committed)." >&2
@@ -19,15 +18,15 @@ fi
 echo "==> Generating Sugarbar.xcodeproj from project.yml"
 xcodegen generate
 
-# Build unsigned: the App Group is a restricted entitlement that xcodebuild would
-# otherwise refuse to sign ad-hoc; we embed it ourselves below.
-echo "==> Building release (unsigned)"
+# An ad-hoc signature changes with every build, and macOS then asks for the login password once
+# per Keychain item. The team signature and its Mac provisioning profile keep the identity stable.
+echo "==> Building release (signed with the development team)"
 xcodebuild \
   -project "${APP_NAME}.xcodeproj" \
   -scheme "${APP_NAME}" \
   -configuration Release \
   -derivedDataPath "${BUILD_DIR}" \
-  CODE_SIGNING_ALLOWED=NO \
+  -allowProvisioningUpdates \
   build
 
 BUILT="${BUILD_DIR}/Build/Products/Release/${APP_NAME}.app"
@@ -37,8 +36,7 @@ mkdir -p "${DIST}"
 rm -rf "${APP}"
 cp -R "${BUILT}" "${APP}"
 
-echo "==> Signing (ad-hoc, with entitlements)"
-codesign --force --sign - --entitlements "${ENTITLEMENTS}" "${APP}"
+codesign --verify --strict "${APP}"
 
 echo "OK: built ${APP}"
 echo "  Run it:   open ${APP}"
