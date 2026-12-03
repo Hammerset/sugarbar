@@ -4,7 +4,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 support="$HOME/Library/Application Support/sugarbar-server"
 agent="$HOME/Library/LaunchAgents/com.sugarbar.server-backup.plist"
 
-# launchd may not read ~/Downloads, ~/Desktop or ~/Documents, so gcloud has to come from Homebrew.
+# launchd agents are blocked from ~/Downloads, where a hand-unpacked gcloud usually lives.
 [[ -x /opt/homebrew/bin/gcloud ]] || { echo "Install gcloud first: brew install --cask gcloud-cli" >&2; exit 1; }
 [[ -x /opt/homebrew/opt/postgresql@17/bin/pg_dump ]] || { echo "Install the Postgres 17 client first: brew install postgresql@17" >&2; exit 1; }
 
