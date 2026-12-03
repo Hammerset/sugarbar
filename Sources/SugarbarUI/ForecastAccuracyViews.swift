@@ -1,6 +1,27 @@
 import SwiftUI
 import SugarbarCore
 
+/// The Forecast's track record for Settings: the one-line summary and the breakdown behind it.
+public struct ForecastAccuracyRows: View {
+    private let review: ForecastReview?
+
+    public static let header = "Forecast Accuracy, Last \(trackRecordDays) Days"
+
+    public init(review: ForecastReview?) {
+        self.review = review
+    }
+
+    public var body: some View {
+        if let review, let card = review.trackRecord, let line = card.summaryLine {
+            Text(line)
+            ForecastAccuracyBreakdown(scorecard: card, isReplayed: review.isReplayed)
+        } else {
+            Text("Not enough Forecasts scored yet")
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// The track record behind the one-line accuracy summary: error per horizon, per situation, and how the warnings did.
 public struct ForecastAccuracyBreakdown: View {
     let scorecard: ForecastScorecard

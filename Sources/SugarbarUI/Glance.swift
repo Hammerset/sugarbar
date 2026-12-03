@@ -266,7 +266,8 @@ public struct QuickActionBar: View {
 
 /// Time in range, insulin and carbs for the chart's window, planned meals still ahead and pending Suggestions.
 public struct GlanceDetails: View {
-    private let windowLabel: String
+    private let window: HistoryWindow
+    private let now: Date
     private let readings: [Reading]
     private let doses: [InsulinDose]
     private let meals: [Meal]
@@ -277,11 +278,10 @@ public struct GlanceDetails: View {
     private let onAccept: (TherapySuggestion) -> Void
     private let onDismiss: (TherapySuggestion) -> Void
     private let onOpenMeal: () -> Void
-    private let forecastReview: ForecastReview?
-    @State private var showsAccuracy = false
 
     public init(
-        windowLabel: String,
+        window: HistoryWindow,
+        now: Date,
         readings: [Reading],
         doses: [InsulinDose],
         meals: [Meal],
@@ -291,11 +291,10 @@ public struct GlanceDetails: View {
         suggestions: [TherapySuggestion],
         onAccept: @escaping (TherapySuggestion) -> Void,
         onDismiss: @escaping (TherapySuggestion) -> Void,
-        onOpenMeal: @escaping () -> Void,
-        forecastReview: ForecastReview? = nil
+        onOpenMeal: @escaping () -> Void
     ) {
-        self.forecastReview = forecastReview
-        self.windowLabel = windowLabel
+        self.window = window
+        self.now = now
         self.readings = readings
         self.doses = doses
         self.meals = meals
@@ -310,17 +309,21 @@ public struct GlanceDetails: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            group("Time in range · \(windowLabel)") {
+            group("Time in range · \(window.label)") {
                 TimeInRangeView(summary: timeInRange(readings, thresholds: thresholds))
             }
-            group("Insulin and carbs · \(windowLabel)") {
-                HStack(spacing: 0) {
-                    if showsInsulin {
-                        let totals = insulinTotals(doses)
-                        stat("\(formatUnits(totals.bolus)) u", "Bolus", InsulinKind.bolus.tint)
-                        stat("\(formatUnits(totals.basal)) u", "Basal", InsulinKind.basal.tint)
+            if window.isMultiDay {
+                dailyAverageGroup
+            } else {
+                group("Insulin and carbs · \(window.label)") {
+                    HStack(spacing: 0) {
+                        if showsInsulin {
+                            let totals = insulinTotals(doses)
+                            stat("\(formatUnits(totals.bolus)) u", "Bolus", InsulinKind.bolus.tint)
+                            stat("\(formatUnits(totals.basal)) u", "Basal", InsulinKind.basal.tint)
+                        }
+                        stat("\(formatGrams(carbTotal(meals))) g", "Carbs", .primary)
                     }
-                    stat("\(formatGrams(carbTotal(meals))) g", "Carbs", .primary)
                 }
             }
             if !upcomingMeals.isEmpty {
@@ -348,31 +351,72 @@ public struct GlanceDetails: View {
                     }
                 }
             }
-            if let review = forecastReview, let card = review.trackRecord, let line = card.summaryLine {
-                group("Forecast accuracy · last \(trackRecordDays) days") {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { showsAccuracy.toggle() }
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(line)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.down")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .rotationEffect(.degrees(showsAccuracy ? 0 : -90))
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    if showsAccuracy {
-                        ForecastAccuracyBreakdown(scorecard: card, isReplayed: review.isReplayed)
-                    }
-                }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var dailyAverageGroup: some View {
+        let interval = window.interval(endingAt: now)
+        let averages = dailyAverages(readings: readings, doses: doses, meals: meals, in: interval)
+        let blocks = window == .ninetyDays ? dailyAverageBlocks(readings: readings, doses: doses, meals: meals, in: interval) : []
+        group("Daily average · \(window.label)") {
+            HStack(spacing: 0) {
+                if showsInsulin {
+                    stat(perDay(averages.bolusPerDay, "u"), "Bolus / day", InsulinKind.bolus.tint)
+                    stat(perDay(averages.basalPerDay, "u"), "Basal / day", InsulinKind.basal.tint)
+                }
+                stat(perDay(averages.carbsPerDay, "g"), "Carbs / day", .primary)
+                stat(averages.averageGlucose.map(formatOneDecimal) ?? "–", "Avg glucose", .primary)
+            }
+            if !blocks.isEmpty {
+                Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 4) {
+                    GridRow {
+                        Text("30-day blocks").gridColumnAlignment(.leading)
+                        if showsInsulin {
+                            Text("Bolus")
+                            Text("Basal")
+                        }
+                        Text("Carbs")
+                        Text("Glucose")
+                    }
+                    .foregroundStyle(.secondary)
+                    ForEach(blocks, id: \.interval.lowerBound) { block in
+                        GridRow {
+                            Text(blockLabel(block.interval))
+                            if showsInsulin {
+                                Text(perDay(block.bolusPerDay, "u")).foregroundStyle(InsulinKind.bolus.tint)
+                                Text(perDay(block.basalPerDay, "u")).foregroundStyle(InsulinKind.basal.tint)
+                            }
+                            Text(perDay(block.carbsPerDay, "g"))
+                            Text(block.averageGlucose.map(formatOneDecimal) ?? "–")
+                        }
+                        .monospacedDigit()
+                    }
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text(coverageNote(averages))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func perDay(_ value: Double?, _ unit: String) -> String {
+        guard let value else { return "–" }
+        return "\(unit == "g" ? formatGrams(value) : formatOneDecimal(value)) \(unit)"
+    }
+
+    private func blockLabel(_ interval: ClosedRange<Date>) -> String {
+        let format = Date.FormatStyle.dateTime.day().month(.abbreviated)
+        return "\(interval.lowerBound.formatted(format)) – \(interval.upperBound.formatted(format))"
+    }
+
+    private func coverageNote(_ averages: DailyAverages) -> String {
+        var counts = ["carbs \(averages.carbDays)"]
+        if showsInsulin { counts.insert("insulin \(averages.insulinDays)", at: 0) }
+        return "Per day with entries: \(counts.joined(separator: ", ")) of \(averages.days) days. Glucose in mmol/L."
     }
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
