@@ -104,7 +104,7 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     authenticated.post("push/devices") { request, context in try await PushDevices.register(request: request, context: context, db: db) }
     authenticated.delete("push/devices/:token") { request, context in try await PushDevices.remove(request: request, context: context, db: db) }
     authenticated.get("push/status") { _, context in try await PushDevices.status(context: context, db: db) }
-    authenticated.post("push/test") { _, context in try await PushDevices.test(context: context, db: db, sender: sender) }
+    authenticated.post("push/test") { request, context in try await PushDevices.test(request: request, context: context, db: db, sender: sender) }
 
     let limits = RateLimits(db: db)
     let oauth = configuration.oauth.map { OAuthStore(db: db, configuration: $0) }

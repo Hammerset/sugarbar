@@ -8,6 +8,7 @@ import struct SugarbarCore.AlertSettings
 import struct SugarbarCore.GraphSnapshot
 import enum SugarbarCore.LibreLinkUpError
 import struct SugarbarCore.Reading
+import struct SugarbarCore.Settings
 import struct SugarbarCore.TherapySettings
 import Synchronization
 import Testing
@@ -200,6 +201,18 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
             #expect(removed.removed == 1)
         }
     }
+}
+
+@Test func aTestHeadingLowIsTheRealAlertMarkedAsATest() {
+    var settings = SugarbarCore.Settings.default
+    #expect(PushDevices.headingLowTest(settings: settings, now: Date()) == PushMessage(
+        title: "TEST · Heading low: 5.4 ↘",
+        body: "Predicted below 3.9 in about 10 min. Check, and consider carbs.",
+        family: "forecast.low",
+        level: .timeSensitive
+    ))
+    settings.alerts.predictedLowThreshold = 4.5
+    #expect(PushDevices.headingLowTest(settings: settings, now: Date()).body.hasPrefix("Predicted below 4.5"))
 }
 
 struct RemovedReply: Decodable { let removed: Int }

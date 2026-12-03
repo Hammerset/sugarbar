@@ -2,6 +2,7 @@ import Foundation
 import Hummingbird
 import Logging
 import PostgresNIO
+import SugarbarCore
 
 struct PushDevice: Codable, Equatable, Sendable {
     enum Environment: String, Codable, Sendable { case development, production }
@@ -54,15 +55,29 @@ enum PushDevices {
         return RemovedResponse(removed: removed)
     }
 
-    static func test(context: AppContext, db: PostgresClient, sender: PushSender?) async throws -> PushTestResponse {
+    struct TestRequest: Decodable {
+        var kind: String?
+    }
+
+    static func test(request: Request, context: AppContext, db: PostgresClient, sender: PushSender?) async throws -> PushTestResponse {
         let accountId = try context.accountId
         guard let sender else { throw APIError(.serviceUnavailable, "push is not set up on this server") }
-        let message = PushMessage(
-            title: "Sugarbar test alert",
-            body: "Alerts from the server reach this device.",
-            family: "test",
-            level: .timeSensitive
-        )
+        let kind = (try? await request.decode(as: TestRequest.self, context: context))?.kind
+        let message: PushMessage
+        switch kind {
+        case nil:
+            message = PushMessage(
+                title: "Sugarbar test alert",
+                body: "Alerts from the server reach this device.",
+                family: "test",
+                level: .timeSensitive
+            )
+        case "headingLow":
+            let settings = try await AccountData(db: db, accountId: accountId, logger: context.logger).settings()
+            message = headingLowTest(settings: settings, now: Date())
+        default:
+            throw APIError(.badRequest, "unknown test kind")
+        }
         var results: [PushTestResponse.Item] = []
         for device in try await devices(accountId: accountId, db: db, logger: context.logger) {
             let result = await sender.send(message, to: device)
@@ -70,6 +85,29 @@ enum PushDevices {
             results.append(.init(device: device.reference, result: describe(result)))
         }
         return PushTestResponse(results: results)
+    }
+
+    /// A Heading low as the alert loop would push it for a Reading 1.5 above the account's predicted-low threshold,
+    /// crossing it in about 10 minutes. Alert state is not read or written.
+    static func headingLowTest(settings: Settings, now: Date) -> PushMessage {
+        var alerts = settings.alerts
+        alerts.isEnabled = true
+        alerts.predictsLow = true
+        let threshold = alerts.predictedLowThreshold ?? settings.thresholds.low
+        let latest = SugarbarCore.Reading(value: threshold + 1.5, timestamp: now, trend: .falling)
+        let points = stride(from: 0.0, through: 60, by: 5).map {
+            ForecastPoint(date: now.addingTimeInterval($0 * 60), value: max(threshold - 1, latest.value - 0.16 * $0))
+        }
+        let forecast = Forecast(points: points, insulinOnBoard: 0, carbsOnBoard: 0, lowCrossing: nil, highCrossing: nil, hasRecentReadings: true)
+        let condition = forecastAlertConditions(
+            forecast: forecast, latest: latest, now: now, thresholds: settings.thresholds, settings: alerts
+        ).first { $0.family == ForecastAlertFamily.low }
+        return PushMessage(
+            title: "TEST · " + (condition?.title ?? "Heading low"),
+            body: condition?.body ?? "",
+            family: ForecastAlertFamily.low,
+            level: .timeSensitive
+        )
     }
 
     static func devices(accountId: Int64, db: PostgresClient, logger: Logger) async throws -> [PushDevice] {
