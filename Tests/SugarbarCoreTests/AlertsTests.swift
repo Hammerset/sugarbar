@@ -287,16 +287,35 @@ import Testing
     @Test func headingLowFiresOnceForAnEpisodeAndAgainAfterItClears() {
         let warned = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20), state: AlertState(), at: 0)
         #expect(warned.notifications.map(\.title) == ["Heading low: 5.0 ↘"])
-        let later = decide(value: 4.6, forecast: headingLow(from: 4.6, lowIn: 15, at: now + 3600), state: warned.state, at: 60)
+        let later = decide(value: 4.6, forecast: headingLow(from: 4.6, lowIn: 15, at: now + 2400), state: warned.state, at: 40)
         #expect(later.notifications.isEmpty && later.resolvedFamilies.isEmpty)
 
-        let hovering = decide(value: 4.6, forecast: headingLow(from: 4.0, lowIn: nil, at: now + 3660), state: later.state, at: 61)
+        let hovering = decide(value: 4.6, forecast: headingLow(from: 4.0, lowIn: nil, at: now + 3000), state: later.state, at: 50)
         #expect(hovering.notifications.isEmpty && hovering.resolvedFamilies.isEmpty)
 
-        let recovered = decide(value: 6, forecast: headingLow(from: 6, lowIn: nil, at: now + 3720), state: hovering.state, at: 62)
+        let recovered = decide(value: 6, forecast: headingLow(from: 6, lowIn: nil, at: now + 3060), state: hovering.state, at: 51)
         #expect(recovered.resolvedFamilies == [ForecastAlertFamily.low])
-        let again = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20, at: now + 3780), state: recovered.state, at: 63)
+        let again = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20, at: now + 3120), state: recovered.state, at: 52)
         #expect(again.notifications.map(\.reason) == [.entered])
+    }
+
+    @Test func anEpisodeHeldThroughThinDataEndsAfterTwiceTheLead() {
+        let warned = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20), state: AlertState(), at: 0)
+        var state = warned.state
+        for minute in stride(from: 1.0, through: 600, by: 1) {
+            state = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20, at: now + minute * 60, hasRecentReadings: false), state: state, at: minute).state
+        }
+        let dip = decide(value: 5, forecast: headingLow(from: 5, lowIn: 20, at: now + 601 * 60), state: state, at: 601)
+        #expect(dip.notifications.map(\.reason) == [.entered])
+    }
+
+    @Test func aRaisedThresholdWarnsWhenGlucoseIsAlreadyUnderItAndFalling() {
+        var raised = settings
+        raised.predictedLowThreshold = 5.0
+        let falling = decide(value: 4.8, forecast: headingLow(from: 4.8, lowIn: 20), state: AlertState(), at: 0, settings: raised)
+        #expect(falling.notifications.first?.body == "Under 5.0 and predicted to keep falling. Check, and consider carbs.")
+        let flat = decide(value: 4.8, forecast: headingLow(from: 4.8, lowIn: nil), state: AlertState(), at: 0, settings: raised)
+        #expect(flat.notifications.isEmpty)
     }
 
     @Test func headingLowRepeatsOnlyWhenAskedTo() {
@@ -364,6 +383,18 @@ import Testing
         #expect(fallingFast(from: 6, perMinute: -0.1, trendRate: 0.02).isEmpty)
         #expect(fallingFast(from: 3.7, perMinute: -0.1).isEmpty)
     }
+}
+
+@Test func aForecastTrustsOnlyDenseRecentReadings() {
+    let latest = Reading(value: 6, timestamp: Date(timeIntervalSince1970: 1_000_000), trend: .stable)
+    func readings(minutesAgo: [Double]) -> [Reading] {
+        minutesAgo.map { Reading(value: 6, timestamp: latest.timestamp.addingTimeInterval(-$0 * 60), trend: .stable) } + [latest]
+    }
+    #expect(hasRecentReadings(readings(minutesAgo: [5, 2.5]), latest: latest))
+    #expect(!hasRecentReadings(readings(minutesAgo: [4, 2]), latest: latest))
+    #expect(!hasRecentReadings(readings(minutesAgo: [5]), latest: latest))
+    #expect(hasRecentReadings(readings(minutesAgo: [12, 6]), latest: latest))
+    #expect(!hasRecentReadings(readings(minutesAgo: [13, 6]), latest: latest))
 }
 
 @Test func thePhoneLeavesAlertsToTheServerOnlyWhileItsStatusIsFreshAndListsThisDevice() throws {

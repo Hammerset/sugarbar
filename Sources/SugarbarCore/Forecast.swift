@@ -125,9 +125,13 @@ public struct Forecast: Equatable, Sendable {
         warningPoints(within: window).map(\.value).min()
     }
 
-    /// First point within `window`, without upcoming Meal Plans, that drops below `threshold` from at or above it.
-    public func lowWarningCrossing(below threshold: Double, within window: TimeInterval) -> Date? {
-        firstCrossing(warningPoints(within: window)) { $0 < threshold }
+    /// When the Forecast within `window`, without upcoming Meal Plans, first drops below `threshold`; with the
+    /// latest Reading already under it, when it first falls `margin` further, so a flat Forecast does not count.
+    public func lowWarningEntry(below threshold: Double, margin: Double, within window: TimeInterval) -> Date? {
+        let points = warningPoints(within: window)
+        guard let anchor = points.first else { return nil }
+        if anchor.value >= threshold { return firstCrossing(points) { $0 < threshold } }
+        return points.first { $0.value < anchor.value - margin }?.date
     }
 
     private func warningPoints(within window: TimeInterval) -> [ForecastPoint] {

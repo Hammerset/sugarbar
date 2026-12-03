@@ -383,12 +383,13 @@ private func predictedLowCondition(
     guard settings.predictsLow, band != .low, band != .urgentLow, forecast.hasRecentReadings else { return nil }
     let threshold = settings.predictedLowThreshold ?? thresholds.low
     let window = settings.predictedLowLead * (isAlerting ? 2 : 1)
-    let crossing = forecast.lowWarningCrossing(below: threshold, within: window)
+    let crossing = forecast.lowWarningEntry(below: threshold, margin: predictedLowClearMargin, within: window)
     if crossing == nil {
         guard isAlerting, let lowest = forecast.lowestWarningValue(within: window),
               lowest < threshold + predictedLowClearMargin else { return nil }
     }
-    let outlook = crossing.map {
+    let alreadyUnder = (forecast.points.first?.value ?? threshold) < threshold
+    let outlook = alreadyUnder && crossing != nil ? "Under \(formatMmolPerL(threshold)) and predicted to keep falling." : crossing.map {
         "Predicted below \(formatMmolPerL(threshold)) in about \(max(5, Int((max(0, $0.timeIntervalSince(now)) / 300).rounded()) * 5)) min."
     } ?? "Predicted to stay near \(formatMmolPerL(threshold))."
     return AlertCondition(
@@ -409,6 +410,16 @@ private func predictedLowIsHeld(forecast: Forecast?, latest: Reading?, threshold
     return !forecast.hasRecentReadings || band == .low || band == .urgentLow
 }
 
+/// A Heading low warned about longer ago than twice its lead is a new episode, so a hold through thin
+/// or stale data, a real low or the server's turn never swallows a later dip.
+private func expiringOldHeadingLow(_ state: AlertState, settings: AlertSettings, now: Date) -> AlertState {
+    guard let entry = state.entries[ForecastAlertFamily.low],
+          now.timeIntervalSince(entry.lastAlertAt) > 2 * settings.predictedLowLead else { return state }
+    var state = state
+    state.entries[ForecastAlertFamily.low] = nil
+    return state
+}
+
 /// Glucose Alerts and Early Warnings for one poll. With a live Reading but no Forecast, the
 /// Early Warnings keep their state, so they do not fire again as new when the Forecast returns.
 public func alertDecision(
@@ -419,6 +430,7 @@ public func alertDecision(
     state: AlertState,
     now: Date
 ) -> AlertDecision {
+    let state = expiringOldHeadingLow(state, settings: settings.alerts, now: now)
     let conditions = glucoseAlertConditions(
         latest: latest,
         sensorActivation: sensorActivation,
