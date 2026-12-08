@@ -25,7 +25,8 @@ enum MCPTools {
         name: "summary",
         title: "Snapshot for dose estimation",
         description: """
-        The app's "Copy for Claude" snapshot, computed from synced data: glucose now with trend and rate, glucose over the window, \
+        The app's "Copy for Claude" snapshot, computed from synced data: glucose now with the sensor's own trend arrow and the rate \
+        computed from the Readings (flagged when they disagree), glucose over the window with likely sensor artifacts named, \
         every Dose and Meal, Insulin and Carbs on Board, the Forecast, Therapy Settings and learned suggestions the user has not accepted. \
         Start here when helping estimate a bolus.
         """,
@@ -42,9 +43,9 @@ enum MCPTools {
         let history = try await tool.data.history(in: now.addingTimeInterval(-lookback)...now, glooko: glooko)
         let meals = try await tool.data.meals(in: now.addingTimeInterval(-lookback)...now.addingTimeInterval(86400))
         let view = window.interval(endingAt: now)
-        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: now)
+        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: now, calendar: clock.calendar)
         let estimate = estimateTherapy(history: history, meals: meals, settings: settings, now: now)
-        let learning = learnForecastParameters(history: history, meals: meals, settings: settings, now: now)
+        let learning = learnForecastParameters(history: history, meals: meals, settings: settings, now: now, calendar: clock.calendar)
         return claudeSnapshot(
             readings: history.readings(in: view),
             doses: history.doses(in: view),
@@ -66,6 +67,7 @@ enum MCPTools {
         title: "Glucose readings",
         description: """
         CGM glucose (mmol/L) over a time range: mean, lowest, highest, time in range, then values averaged per slot. \
+        Likely sensor artifacts (night-time compression lows) are named and left out of those figures, not out of the values. \
         Slots default to 5 min up to 12 h, 15 min up to 3 days, else 60 min; resolution_minutes 0 lists every Reading.
         """,
         properties: rangeProperties(defaultHours: 6).merging([
@@ -83,7 +85,15 @@ enum MCPTools {
         let resolution = Int(requested)
 
         var lines = ["Glucose in mmol/L, \(clock.rangeLabel(range)): \(readings.count) Readings."]
-        lines.append(statsLine(readings, thresholds: thresholds, clock: clock))
+        // Widened so a dip at the edge of the range has its fall, its recovery and any carbs after it in view.
+        let around = range.lowerBound.addingTimeInterval(-3600)...range.upperBound.addingTimeInterval(3600)
+        let artifacts = compressionLows(
+            readings: try await tool.data.readings(in: around), meals: try await tool.data.meals(in: around),
+            thresholds: thresholds, calendar: clock.calendar
+        ).filter { $0.end >= range.lowerBound && $0.start <= range.upperBound }
+        let counted = readings.excluding(artifacts)
+        lines.append(statsLine(counted.isEmpty ? readings : counted, thresholds: thresholds, clock: clock))
+        if let line = sensorArtifactLine(artifacts, format: clock.format) { lines.append(line) }
         lines.append("Last Reading \(formatMmolPerL(latest.value))\(latest.trend.arrowText.map { " \($0)" } ?? "") \(latest.trend.label) at \(clock.format(latest.timestamp, "EEE HH:mm")).")
         func flagged(_ value: Double) -> String {
             formatMmolPerL(value) + (value < thresholds.low ? "L" : value > thresholds.high ? "H" : "")
@@ -223,7 +233,7 @@ enum MCPTools {
         name: "get_state_at",
         title: "On board, forecast and settings at a time",
         description: """
-        At a moment (default now): latest glucose, Insulin on Board (bolus only) and Carbs on Board, the app's Forecast from the \
+        At a moment (default now): latest glucose with the sensor's own trend arrow and the computed rate, Insulin on Board (bolus only) and Carbs on Board, the app's Forecast from the \
         latest Reading (as it would have been made then), and the Therapy Settings in effect at that time.
         """,
         properties: timeZoneProperty.merging([
@@ -240,11 +250,11 @@ enum MCPTools {
         let lookback = max(therapy.insulinDuration, therapy.slowCarbAbsorptionTime)
         let history = try await tool.data.history(in: at.addingTimeInterval(-lookback)...at, glooko: glooko)
         let meals = try await tool.data.meals(in: at.addingTimeInterval(-lookback)...at)
-        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: at)
+        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: at, calendar: clock.calendar)
 
         var lines = ["At \(clock.format(at, "EEE yyyy-MM-dd HH:mm")) \(clock.zoneLabel(at: at)):"]
         if let latest = history.readings(in: at.addingTimeInterval(-3600)...at).last {
-            lines.append("Glucose \(formatMmolPerL(latest.value))\(latest.trend.arrowText.map { " \($0)" } ?? "") \(latest.trend.label), read \(clock.format(latest.timestamp, "HH:mm")).")
+            lines.append("Glucose \(formatMmolPerL(latest.value)), \(trendText(sensor: latest.trend, rate: forecast?.trendRate)), read \(clock.format(latest.timestamp, "HH:mm")).")
         } else {
             lines.append("No Reading in the hour before.")
         }
@@ -277,10 +287,11 @@ enum MCPTools {
         var lines = ["Forecast from the \(clock.format(anchor.date, "HH:mm")) Reading: " + horizons.joined(separator: ", ") + "."]
         var outlook: [String] = []
         if forecast.eventual.isFinite { outlook.append("settles around \(formatMmolPerL(forecast.eventual))") }
-        if let rate = forecast.trendRate { outlook.append("CGM trend \(String(format: "%+.2f", rate)) mmol/L per min") }
+        if let rate = forecast.trendRate { outlook.append("computed CGM trend \(String(format: "%+.2f", rate)) mmol/L per min") }
         if let low = forecast.lowCrossing { outlook.append("below \(formatMmolPerL(thresholds.low)) at \(clock.format(low, "HH:mm"))") }
         if let high = forecast.highCrossing { outlook.append("above \(formatMmolPerL(thresholds.high)) at \(clock.format(high, "HH:mm"))") }
         if forecast.isUncertain { outlook.append("trend and model disagree, less certain than usual") }
+        if forecast.trendIsUncertain { outlook.append("the computed trend contradicts the sensor's arrow (\(forecast.sensorTrend.label)), so its momentum may be noise") }
         if !outlook.isEmpty { lines.append("Forecast " + outlook.joined(separator: "; ") + ".") }
         return lines
     }
@@ -326,7 +337,7 @@ enum MCPTools {
         let history = try await tool.data.history(in: now.addingTimeInterval(-lookback)...now, glooko: glooko)
         let meals = try await tool.data.meals(in: now.addingTimeInterval(-lookback)...now)
         let estimate = estimateTherapy(history: history, meals: meals, settings: settings, now: now)
-        let learning = learnForecastParameters(history: history, meals: meals, settings: settings, now: now)
+        let learning = learnForecastParameters(history: history, meals: meals, settings: settings, now: now, calendar: clock.calendar)
 
         var lines = ["# Learned Therapy Settings, \(clock.format(now)) \(clock.zoneLabel(at: now))"]
         lines += therapyLines(settings, version: nil, clock: clock)
@@ -355,7 +366,7 @@ enum MCPTools {
         if includeCalibration {
             lines.append("")
             lines.append("## Forecast calibration")
-            let report = calibrateForecast(history: history, meals: meals, settings: settings, now: now)
+            let report = calibrateForecast(history: history, meals: meals, settings: settings, now: now, calendar: clock.calendar)
             if let proposal = settings.visibleProposal(report) {
                 lines.append("Proposal waiting for approval in the app (\(proposal.evidence)):")
                 lines += proposal.changes.map { "- \($0.quantity.name): \($0.quantity.format($0.current)) → \($0.quantity.format($0.proposed))" }

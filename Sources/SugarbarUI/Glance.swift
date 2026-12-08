@@ -76,7 +76,10 @@ public struct ForecastCaption: View {
 
     public var body: some View {
         if let forecast {
-            if forecast.isUncertain {
+            if forecast.trendIsUncertain {
+                Label("Trend uncertain: the Readings and the sensor's arrow disagree", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+            } else if forecast.isUncertain {
                 Label("Forecast uncertain: trend differs from model", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
             }
@@ -311,7 +314,13 @@ public struct GlanceDetails: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             group("Time in range · \(windowLabel)") {
-                TimeInRangeView(summary: timeInRange(readings, thresholds: thresholds))
+                let artifacts = compressionLows(readings: readings, meals: meals, thresholds: thresholds)
+                TimeInRangeView(summary: timeInRange(readings.excluding(artifacts), thresholds: thresholds))
+                if !artifacts.isEmpty {
+                    Text("Leaves out \(Int((artifacts.totalDuration / 60).rounded())) min of likely sensor artifact (\(artifacts.count == 1 ? "1 compression low" : "\(artifacts.count) compression lows")).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             group("Insulin and carbs · \(windowLabel)") {
                 HStack(spacing: 0) {
@@ -398,9 +407,10 @@ public struct GlanceDetails: View {
 }
 
 /// One line standing in for the collapsed details: time in range for the window and how many Suggestions wait.
-public func glanceDetailsSummary(readings: [Reading], thresholds: Thresholds, windowLabel: String, suggestionCount: Int, upcomingMealCount: Int) -> String {
+public func glanceDetailsSummary(readings: [Reading], meals: [Meal] = [], thresholds: Thresholds, windowLabel: String, suggestionCount: Int, upcomingMealCount: Int) -> String {
     var parts: [String] = []
-    if let summary = timeInRange(readings, thresholds: thresholds) {
+    let artifacts = compressionLows(readings: readings, meals: meals, thresholds: thresholds)
+    if let summary = timeInRange(readings.excluding(artifacts), thresholds: thresholds) {
         parts.append("\(Int(summary.percent(.inRange).rounded()))% in range · \(windowLabel)")
     } else {
         parts.append("Details · \(windowLabel)")

@@ -99,6 +99,7 @@ struct PanelView: View {
                 HStack(spacing: 6) {
                     Text(glanceDetailsSummary(
                         readings: series,
+                        meals: model.chartMeals(window: window),
                         thresholds: thresholds,
                         windowLabel: window.label,
                         suggestionCount: suggestions.count,

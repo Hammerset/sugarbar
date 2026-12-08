@@ -23,6 +23,8 @@ public enum CalibrationExclusion: String, Sendable, CaseIterable, Codable {
     case excludedDay
     /// Glucose rose more than insulin explains with no Meal logged: carbs nobody logged.
     case unloggedCarbs
+    /// A likely compression low: the sensor, not glucose.
+    case sensorArtifact
 }
 
 public enum CalibrationLabel: Hashable, Sendable {
@@ -156,8 +158,8 @@ func dayKey(_ date: Date, calendar: Calendar) -> String {
 
 /// Labels every Reading as a correction, meal or quiet episode, or excludes it: on a marked
 /// day, or during a rise insulin does not explain while no Meal was logged, and for the carbs'
-/// tail after it. The rise is judged against `therapy`'s insulin curve alone, so it only needs
-/// to be roughly right.
+/// tail after it, or as a likely compression low. The rise is judged against `therapy`'s insulin
+/// curve alone, so it only needs to be roughly right.
 public func labelCalibrationEpisodes(
     readings: [Reading],
     doses: [InsulinDose],
@@ -172,6 +174,9 @@ public func labelCalibrationEpisodes(
     let boluses = doses.filter { $0.kind == .bolus }.sorted { $0.timestamp < $1.timestamp }
     let meals = meals.filter(\.isEaten).sorted { $0.timestamp < $1.timestamp }
     let excluded = Set(excludedDays.map(\.day))
+    let artifacts = compressionLows(readings: readings, meals: meals, thresholds: thresholds, calendar: calendar)
+    let trusted = readings.excluding(artifacts)
+    func isArtifact(_ index: Int) -> Bool { artifacts.contains { $0.contains(readings[index].timestamp) } }
 
     func within<T>(_ items: [T], _ date: KeyPath<T, Date>, _ interval: ClosedRange<Date>) -> ArraySlice<T> {
         let start = items.partitioningIndex { $0[keyPath: date] >= interval.lowerBound }
@@ -202,7 +207,7 @@ public func labelCalibrationEpisodes(
     func isUnexplainedRise(at index: Int) -> Bool {
         let date = readings[index].timestamp
         let from = date.addingTimeInterval(-rules.riseWindow)
-        guard let startValue = actualGlucose(at: from, sortedReadings: readings) else { return false }
+        guard let startValue = actualGlucose(at: from, sortedReadings: trusted) else { return false }
         let observed = readings[index].value - startValue
         let unexplained = observed - (insulinEffect(at: date) - insulinEffect(at: from))
         if startValue < thresholds.low { return observed >= rules.riseAfterLow && unexplained >= rules.riseAfterLow }
@@ -215,7 +220,7 @@ public func labelCalibrationEpisodes(
     }
 
     let flagged = readings.indices.filter { index in
-        contexts[index] != .meal && labels[index] != .excluded(.excludedDay) && isUnexplainedRise(at: index)
+        contexts[index] != .meal && labels[index] != .excluded(.excludedDay) && !isArtifact(index) && isUnexplainedRise(at: index)
     }
     var runs: [(start: Date, end: Date)] = []
     for index in flagged {
@@ -234,7 +239,7 @@ public func labelCalibrationEpisodes(
         return run.start...(correctsIt ? run.end : run.end.addingTimeInterval(rules.unloggedCarbTail))
     }
     for bolus in boluses where context(at: bolus.timestamp) == .correction {
-        guard let glucose = actualGlucose(at: bolus.timestamp, sortedReadings: readings) else { continue }
+        guard let glucose = actualGlucose(at: bolus.timestamp, sortedReadings: trusted) else { continue }
         let onBoard = within(boluses, \.timestamp, bolus.timestamp.addingTimeInterval(-therapy.insulinDuration)...bolus.timestamp)
             .reduce(0) { $0 + $1.units * model.remainingFraction(after: bolus.timestamp.timeIntervalSince($1.timestamp)) }
         if glucose - onBoard * sensitivity < rules.correctionFloor {
@@ -247,6 +252,9 @@ public func labelCalibrationEpisodes(
         for index in first..<max(first, last) where labels[index] != .excluded(.excludedDay) && contexts[index] != .meal {
             labels[index] = .excluded(.unloggedCarbs)
         }
+    }
+    for index in readings.indices where labels[index] != .excluded(.excludedDay) && isArtifact(index) {
+        labels[index] = .excluded(.sensorArtifact)
     }
 
     return CalibrationTimeline(readings: readings, labels: labels)

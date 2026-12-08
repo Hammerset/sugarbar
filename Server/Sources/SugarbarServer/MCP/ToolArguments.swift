@@ -85,10 +85,14 @@ struct LocalClock: Sendable {
         formatter("yyyy-MM-dd").date(from: text.trimmingCharacters(in: .whitespaces))
     }
 
-    func dayAfter(_ midnight: Date) -> Date {
+    var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        return calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight.addingTimeInterval(86400)
+        return calendar
+    }
+
+    func dayAfter(_ midnight: Date) -> Date {
+        calendar.date(byAdding: .day, value: 1, to: midnight) ?? midnight.addingTimeInterval(86400)
     }
 
     func format(_ date: Date, _ pattern: String = "yyyy-MM-dd HH:mm") -> String {

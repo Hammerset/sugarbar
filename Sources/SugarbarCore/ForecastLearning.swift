@@ -66,7 +66,7 @@ public struct ForecastLearning: Equatable, Sendable {
     }
 }
 
-public func learnForecastParameters(history: HistoryStore, meals: [Meal], settings: Settings, now: Date = Date(), options: ForecastLearningOptions = .default) -> ForecastLearning {
+public func learnForecastParameters(history: HistoryStore, meals: [Meal], settings: Settings, now: Date = Date(), options: ForecastLearningOptions = .default, calendar: Calendar = .current) -> ForecastLearning {
     let span = now.addingTimeInterval(-options.lookback - replayContext)...now
     return learnForecastParameters(
         readings: history.readings(in: span),
@@ -76,7 +76,8 @@ public func learnForecastParameters(history: HistoryStore, meals: [Meal], settin
         thresholds: settings.thresholds,
         alerts: settings.alerts,
         now: now,
-        options: options
+        options: options,
+        calendar: calendar
     )
 }
 
@@ -98,6 +99,7 @@ public func learnForecastParameters(
     options: ForecastLearningOptions = .default,
     calendar: Calendar = .current
 ) -> ForecastLearning {
+    let readings = readings.excluding(compressionLows(readings: readings, meals: meals, thresholds: thresholds, calendar: calendar))
     let replay = ForecastReplay(
         readings: readings.sorted { $0.timestamp < $1.timestamp },
         doses: doses.filter { $0.kind == .bolus }.sorted { $0.timestamp < $1.timestamp },
@@ -428,9 +430,10 @@ public let trackRecordDays = 14
 public func reviewForecasts(history: HistoryStore, meals: [Meal], settings: Settings, log: ForecastLogStore, now: Date = Date()) -> ForecastReview {
     let span = now.addingTimeInterval(-Double(trackRecordDays) * 86400)...now
     let entries = log.entries(in: span)
+    let readings = history.readings(in: span.lowerBound...now)
     let logged = entries.isEmpty ? nil : scoreForecasts(
         entries,
-        readings: history.readings(in: span.lowerBound...now),
+        readings: readings.excluding(compressionLows(readings: readings, meals: meals, thresholds: settings.thresholds)),
         rules: AlertScoringRules(alerts: settings.alerts),
         now: now
     )

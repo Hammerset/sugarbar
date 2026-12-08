@@ -10,24 +10,29 @@ import enum SugarbarCore.LibreLinkUpError
 import struct SugarbarCore.Reading
 import struct SugarbarCore.Settings
 import struct SugarbarCore.TherapySettings
+import enum SugarbarCore.Trend
 import Synchronization
 import Testing
 @testable import SugarbarServer
 
 final class FakeGlucose: GlucoseSource {
     private let next = Mutex<Result<Double, LibreLinkUpError>>(.success(6))
+    private let trend = Mutex<Trend>(.stable)
     let clock: TestClock
 
     init(clock: TestClock) { self.clock = clock }
 
-    func set(_ value: Double) { next.withLock { $0 = .success(value) } }
+    func set(_ value: Double, trend arrow: Trend = .stable) {
+        next.withLock { $0 = .success(value) }
+        trend.withLock { $0 = arrow }
+    }
     func fail(_ error: LibreLinkUpError) { next.withLock { $0 = .failure(error) } }
 
     func graph(for credentials: LibreCredentials) async throws -> GraphSnapshot {
         let value = try next.withLock { $0 }.get()
         let now = clock.now
         return GraphSnapshot(
-            latest: SugarbarCore.Reading(value: value, timestamp: now, trend: .stable),
+            latest: SugarbarCore.Reading(value: value, timestamp: now, trend: trend.withLock { $0 }),
             history: [],
             sensorActivation: now.addingTimeInterval(-2 * 86400)
         )
@@ -120,7 +125,7 @@ func withAlerts(_ body: @Sendable @escaping (AlertsHarness) async throws -> Void
             let therapy = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)))
             _ = try await h.client.sync(token: h.token, changes: [Change(kind: "therapy", id: "default", updatedAt: iso(0), payload: therapy)])
             for value in stride(from: 6.4, through: 4.8, by: -0.2) {
-                h.glucose.set(value)
+                h.glucose.set(value, trend: .falling)
                 try await h.run()
                 h.clock.advance(60)
             }

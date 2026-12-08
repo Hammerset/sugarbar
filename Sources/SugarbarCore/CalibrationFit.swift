@@ -346,11 +346,11 @@ func quietDrift(_ timeline: CalibrationTimeline, boluses: [InsulinDose], calenda
 
 /// The calibration over History with the settings and excluded days in place, searching only
 /// within `maximumStep` of them: what a proposal can reach, at a fraction of the work.
-public func calibrateForecast(history: HistoryStore, meals: [Meal], settings: Settings, now: Date = Date(), options: CalibrationOptions = .default) -> CalibrationReport? {
+public func calibrateForecast(history: HistoryStore, meals: [Meal], settings: Settings, now: Date = Date(), options: CalibrationOptions = .default, calendar: Calendar = .current) -> CalibrationReport? {
     let therapy = settings.therapy
     guard therapy.isComplete, therapy.isValid, let sensitivity = therapy.insulinSensitivity else { return nil }
     let data = CalibrationData(history: history, meals: meals, thresholds: settings.thresholds, lookback: options.lookback, now: now)
-    return calibrateForecast(data, therapy: therapy, excludedDays: settings.therapyLearning.excludedDays, options: options.within(maximumStepOf: therapy, sensitivity: sensitivity))
+    return calibrateForecast(data, therapy: therapy, excludedDays: settings.therapyLearning.excludedDays, options: options.within(maximumStepOf: therapy, sensitivity: sensitivity), calendar: calendar)
 }
 
 extension CalibrationOptions {

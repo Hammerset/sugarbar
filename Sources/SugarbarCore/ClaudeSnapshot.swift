@@ -26,8 +26,12 @@ public func claudeSnapshot(
     includesQuestion: Bool = false
 ) -> String {
     let view = window.interval(endingAt: now)
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    let inView = readings.filter { view.contains($0.timestamp) }.sorted { $0.timestamp < $1.timestamp }
     let snapshot = SnapshotBuilder(
-        readings: readings.filter { view.contains($0.timestamp) }.sorted { $0.timestamp < $1.timestamp },
+        readings: inView,
+        artifacts: compressionLows(readings: inView, meals: meals, thresholds: settings.thresholds, calendar: calendar),
         doses: doses.filter { view.contains($0.timestamp) }.sorted { $0.timestamp < $1.timestamp },
         eaten: eatenMeals(meals).filter { view.contains($0.timestamp) }.sorted { $0.timestamp < $1.timestamp },
         planned: plannedMeals(meals).filter { $0.timestamp >= now.addingTimeInterval(-mealPlanLifetime) }.sorted { $0.timestamp < $1.timestamp },
@@ -77,6 +81,7 @@ public func claudeSnapshot(
 
 private struct SnapshotBuilder {
     let readings: [Reading]
+    let artifacts: [SensorArtifact]
     let doses: [InsulinDose]
     let eaten: [Meal]
     let planned: [Meal]
@@ -91,6 +96,8 @@ private struct SnapshotBuilder {
     let timeZone: TimeZone
 
     private var thresholds: Thresholds { settings.thresholds }
+    /// What the figures and lows count: Readings outside likely sensor artifacts.
+    private var counted: [Reading] { readings.excluding(artifacts) }
     private var therapy: TherapySettings { settings.therapy }
 
     private var calendar: Calendar {
@@ -127,9 +134,7 @@ private struct SnapshotBuilder {
         var lines = ["## Now"]
         if let latest {
             var line = "Glucose \(latest.outOfRange?.label ?? mmol(latest.value))"
-            if let arrow = latest.trend.arrowText { line += " \(arrow)" }
-            line += " \(latest.trend.label)"
-            if let rate = rate(at: latest) { line += ", \(String(format: "%+.2f", (rate * 100).rounded() / 100 + 0)) mmol/L per min" }
+            line += ", " + trendText(sensor: latest.trend, rate: rate(at: latest))
             line += ", read \(format(latest.timestamp, "HH:mm")) (\(formatAge(latest.age(at: now))))."
             lines.append(line)
             if latest.isStale(at: now) { lines.append("The latest Reading is stale: nothing newer for over \(Int(stalenessThreshold / 60)) min.") }
@@ -165,13 +170,14 @@ private struct SnapshotBuilder {
             lines.append("No Readings in view.")
             return lines.joined(separator: "\n")
         }
-        lines.append(rangeLine(readings))
-        let episodes = lowEpisodes(readings, below: thresholds.low)
+        lines.append(rangeLine(counted))
+        let episodes = lowEpisodes(counted, below: thresholds.low)
         if !episodes.isEmpty {
             lines.append("Lows: " + episodes.map {
                 "\(format($0.start, "EEE HH:mm"))–\(format($0.end, "HH:mm")) lowest \(mmol($0.nadir.value)) at \(format($0.nadir.timestamp, "HH:mm"))"
             }.joined(separator: "; ") + ".")
         }
+        if let line = sensorArtifactLine(artifacts, format: format) { lines.append(line) }
         if window.hours <= 24 {
             lines += slotRows(step: window.hours <= 4 ? 5 : 15)
         } else {
@@ -243,11 +249,12 @@ private struct SnapshotBuilder {
         guard viewStart < detailStart else { return [] }
         var lines = ["Per day before \(format(detailStart, "EEE yyyy-MM-dd")): glucose mean (lowest–highest), in range, lows; bolus, basal and carb totals."]
         var day = calendar.startOfDay(for: viewStart)
-        let episodes = lowEpisodes(readings, below: thresholds.low)
+        let counted = counted
+        let episodes = lowEpisodes(counted, below: thresholds.low)
         while day < detailStart {
             let next = min(calendar.date(byAdding: .day, value: 1, to: day) ?? detailStart, detailStart)
             let range = max(day, viewStart)..<next
-            let values = readings.filter { range.contains($0.timestamp) }
+            let values = counted.filter { range.contains($0.timestamp) }
             var parts: [String] = []
             if let low = values.map(\.value).min(), let high = values.map(\.value).max() {
                 let mean = values.map(\.value).reduce(0, +) / Double(values.count)
@@ -342,6 +349,7 @@ private struct SnapshotBuilder {
         }
         if let high = forecast.highCrossing { outlook.append("predicted above \(mmol(thresholds.high)) at \(format(high, "HH:mm"))") }
         if forecast.isUncertain { outlook.append("the CGM trend and the insulin-and-carbs model disagree, so it is less certain than usual") }
+        if forecast.trendIsUncertain { outlook.append("the computed trend contradicts the sensor's arrow, so the Forecast's momentum may be noise") }
         if !outlook.isEmpty { lines.append("Forecast " + outlook.joined(separator: "; ") + ".") }
         lines.append("The Forecast is the app's Loop-style model from Bolus Doses, logged Meals and the recent trend; basal is assumed to hold glucose flat.")
         if let card = forecastReview?.trackRecord, let accuracy = forecastAccuracyText(card) {

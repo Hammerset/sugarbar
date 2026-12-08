@@ -83,6 +83,10 @@ public struct Forecast: Equatable, Sendable {
     public let withoutUpcomingPlans: ForecastWithoutUpcomingPlans?
     /// The Readings of the last 15 minutes are dense enough to trust a predicted low; see `hasRecentReadings`.
     public let hasRecentReadings: Bool
+    /// The latest Reading's own Trend arrow, as the sensor smoothed it.
+    public let sensorTrend: Trend
+    /// Without momentum or upcoming Meal Plans; set while the trend is uncertain, for the low Early Warnings.
+    public let withoutMomentum: [ForecastPoint]?
 
     public init(
         points: [ForecastPoint],
@@ -94,7 +98,9 @@ public struct Forecast: Equatable, Sendable {
         unexplainedRate: Double? = nil,
         carbAbsorptionFactor: Double = 1,
         withoutUpcomingPlans: ForecastWithoutUpcomingPlans? = nil,
-        hasRecentReadings: Bool = false
+        hasRecentReadings: Bool = false,
+        sensorTrend: Trend = .notDetermined,
+        withoutMomentum: [ForecastPoint]? = nil
     ) {
         self.points = points
         self.insulinOnBoard = insulinOnBoard
@@ -106,6 +112,8 @@ public struct Forecast: Equatable, Sendable {
         self.carbAbsorptionFactor = carbAbsorptionFactor
         self.withoutUpcomingPlans = withoutUpcomingPlans
         self.hasRecentReadings = hasRecentReadings
+        self.sensorTrend = sensorTrend
+        self.withoutMomentum = withoutMomentum
     }
 
     /// Where glucose settles once every effect has finished.
@@ -113,6 +121,9 @@ public struct Forecast: Equatable, Sendable {
 
     /// The CGM trend and the insulin-and-carbs model disagree by more than `forecastDisagreementMargin`.
     public var isUncertain: Bool { abs(unexplainedRate ?? 0) > forecastDisagreementMargin }
+
+    /// The rate computed from the Readings contradicts the sensor's own arrow, so neither is taken as the trend.
+    public var trendIsUncertain: Bool { trendRate.map { trendDisagrees(rate: $0, sensor: sensorTrend) } ?? false }
 
     /// `lowCrossing` without upcoming Meal Plans: carbs nobody has eaten yet must not hide a low.
     public var lowWarningCrossing: Date? {
@@ -135,7 +146,7 @@ public struct Forecast: Equatable, Sendable {
     }
 
     private func warningPoints(within window: TimeInterval) -> [ForecastPoint] {
-        let points = withoutUpcomingPlans?.points ?? points
+        let points = withoutMomentum ?? withoutUpcomingPlans?.points ?? points
         guard let start = points.first?.date else { return [] }
         return points.filter { $0.date.timeIntervalSince(start) <= window }
     }
@@ -149,6 +160,18 @@ public let forecastValueRange = mmolPerL(fromMgPerDl: 40)...mmolPerL(fromMgPerDl
 public let momentumWindow: TimeInterval = 15 * 60
 /// About 1 mg/dL per minute: a gap between trend and model the Forecast calls uncertain.
 public let forecastDisagreementMargin = 0.06
+/// A computed rate beyond this, in mmol/L per minute, contradicts a stable sensor arrow.
+public let stableTrendMaximumRate = 0.1
+
+/// `rate` is in mmol/L per minute.
+public func trendDisagrees(rate: Double, sensor: Trend) -> Bool {
+    switch sensor {
+    case .notDetermined: false
+    case .stable: abs(rate) > stableTrendMaximumRate
+    case .falling, .fallingQuickly: rate > 0
+    case .rising, .risingQuickly: rate < 0
+    }
+}
 public let retrospectiveWindow: TimeInterval = 30 * 60
 public let retrospectiveFadeDuration: TimeInterval = 60 * 60
 
@@ -164,7 +187,8 @@ public func forecast(
     therapy: TherapySettings,
     thresholds: Thresholds,
     sensorActivation: Date?,
-    now: Date
+    now: Date,
+    calendar: Calendar = .current
 ) -> Forecast? {
     guard therapy.isValid,
           let sensitivity = therapy.insulinSensitivity,
@@ -184,6 +208,7 @@ public func forecast(
     let eatenAndUpcoming = meals.filter { $0.countsAsEaten(at: now) || isUpcomingPlan($0) }
     let carbRise = sensitivity / carbRatio
     let anchor = latest.timestamp
+    let trendReadings = readings.excluding(compressionLows(readings: readings, meals: meals, thresholds: thresholds, calendar: calendar))
 
     func insulinEffect(at date: Date) -> Double {
         boluses.reduce(0) { total, dose in
@@ -197,7 +222,7 @@ public func forecast(
         let carbFactor: Double
     }
 
-    func project(_ counted: [Meal]) -> Projection {
+    func project(_ counted: [Meal], usesMomentum: Bool = true) -> Projection {
         func carbEffect(at date: Date) -> Double {
             counted.reduce(0) { $0 + $1.carbsAbsorbed(at: date, therapy: therapy) * carbRise }
         }
@@ -205,7 +230,7 @@ public func forecast(
         func modelled(at date: Date) -> Double { insulinEffect(at: date) + carbEffect(at: date) }
 
         let carbFactor = retrospectiveCarbFactor(
-            readings: readings, latest: latest, modelled: modelled(at:), carbEffect: carbEffect(at:), range: therapy.carbFactorRange
+            readings: trendReadings, latest: latest, modelled: modelled(at:), carbEffect: carbEffect(at:), range: therapy.carbFactorRange
         )
         /// Past the latest Reading the carbs' clock runs at `carbFactor`, easing back to real time.
         func carbClock(_ date: Date) -> Date {
@@ -220,8 +245,8 @@ public func forecast(
 
         func effect(at date: Date) -> Double { insulinEffect(at: date) + carbEffect(at: carbClock(date)) }
 
-        let trend = cgmTrend(readings: readings, latest: latest, explained: modelled(at:))
-        var momentum = trend?.unexplained ?? 0
+        let trend = cgmTrend(readings: trendReadings, latest: latest, explained: modelled(at:))
+        var momentum = usesMomentum ? trend?.unexplained ?? 0 : 0
         let carbRateNow = (carbEffect(at: anchor) - carbEffect(at: anchor.addingTimeInterval(-60))) / 60
         let correctionRate = (carbFactor - 1) * carbRateNow
         if momentum * correctionRate > 0 {
@@ -258,6 +283,8 @@ public func forecast(
 
     let shown = project(eatenAndUpcoming)
     let withoutUpcoming = eaten.count == eatenAndUpcoming.count ? nil : project(eaten).points
+    let trendRate = shown.trend.map { $0.rate * 60 }
+    let trendIsUncertain = trendRate.map { trendDisagrees(rate: $0, sensor: latest.trend) } ?? false
 
     return Forecast(
         points: shown.points,
@@ -265,13 +292,15 @@ public func forecast(
         carbsOnBoard: eaten.reduce(0) { $0 + $1.carbsGrams - $1.carbsAbsorbed(at: now, therapy: therapy) },
         lowCrossing: firstCrossing(shown.points) { $0 < thresholds.low },
         highCrossing: firstCrossing(shown.points) { $0 > thresholds.high },
-        trendRate: shown.trend.map { $0.rate * 60 },
+        trendRate: trendRate,
         unexplainedRate: shown.trend.map { $0.unexplained * 60 },
         carbAbsorptionFactor: shown.carbFactor,
         withoutUpcomingPlans: withoutUpcoming.map { points in
             ForecastWithoutUpcomingPlans(points: points, lowCrossing: firstCrossing(points) { $0 < thresholds.low })
         },
-        hasRecentReadings: hasRecentReadings(readings, latest: latest)
+        hasRecentReadings: hasRecentReadings(readings, latest: latest),
+        sensorTrend: latest.trend,
+        withoutMomentum: trendIsUncertain ? project(eaten, usesMomentum: false).points : nil
     )
 }
 
@@ -418,7 +447,8 @@ public func forecastFromHistory(
     meals: [Meal],
     sensorActivation: Date?,
     settings: Settings,
-    now: Date
+    now: Date,
+    calendar: Calendar = .current
 ) -> Forecast? {
     let therapy = settings.therapy
     let since = now.addingTimeInterval(-max(therapy.insulinDuration, therapy.slowCarbAbsorptionTime))
@@ -429,6 +459,7 @@ public func forecastFromHistory(
         therapy: therapy,
         thresholds: settings.thresholds,
         sensorActivation: sensorActivation,
-        now: now
+        now: now,
+        calendar: calendar
     )
 }
