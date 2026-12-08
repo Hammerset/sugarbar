@@ -162,9 +162,14 @@ actor ServerAlerts: Service {
         let settings = try await data.settings()
         // Stored times are whole seconds, and LibreLinkUp's clock may run a little ahead of ours.
         let span = now.addingTimeInterval(-Self.historySpan)...now.addingTimeInterval(60)
-        let history = try await data.history(in: span, glooko: try await data.glooko())
+        let glooko = try await data.glooko()
+        let history = try await data.history(in: span, glooko: glooko)
         let meals = try await data.meals(in: span.lowerBound...now.addingTimeInterval(4 * 3600))
-        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: row.sensorActivation, settings: settings, now: now)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = glooko.settings?.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
+        let forecast = forecastFromHistory(
+            history, meals: meals, sensorActivation: row.sensorActivation, settings: settings, now: now, calendar: calendar
+        )
         let decision = alertDecision(
             latest: history.readings(in: span).last,
             sensorActivation: row.sensorActivation,

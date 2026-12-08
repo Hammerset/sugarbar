@@ -309,7 +309,8 @@ public let predictedLowClearMargin = 0.2
 /// or the high threshold within `predictedHighLead`, and when a falling CGM trend projects
 /// glucose under `fallingFastThreshold` within `fallingFastWindow`. The two low warnings read the Forecast
 /// without upcoming Meal Plans, so carbs nobody has eaten yet never hide them. Quiet while the latest Reading is
-/// already past that threshold, since the glucose alert covers it. `alerting` holds the
+/// already past that threshold, since the glucose alert covers it. Neither low warning fires on the
+/// computed rate alone while it contradicts the sensor's arrow. `alerting` holds the
 /// families already warned about: those stay on while the crossing is within twice the
 /// lead, so a crossing hovering at the edge of the window does not re-alert every poll.
 public func forecastAlertConditions(
@@ -340,7 +341,7 @@ public func forecastAlertConditions(
         conditions.append(condition)
     }
     let fallingFastWindow = settings.fallingFastWindow * (alerting.contains(ForecastAlertFamily.fallingFast) ? 2 : 1)
-    if settings.predictsFallingFast, band != .low, band != .urgentLow,
+    if settings.predictsFallingFast, band != .low, band != .urgentLow, !forecast.trendIsUncertain,
        let rate = forecast.trendRate, rate < 0,
        let lowest = forecast.lowestWarningValue(within: fallingFastWindow), lowest < settings.fallingFastThreshold {
         let threshold = formatMmolPerL(settings.fallingFastThreshold)

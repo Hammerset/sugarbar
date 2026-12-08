@@ -9,8 +9,12 @@ A single glucose measurement at a point in time, with a value, a timestamp, and 
 _Avoid_: sample, datapoint, measurement (reserve "measurement" for the raw API field).
 
 **Trend**:
-The direction and speed glucose is moving at the latest Reading — one of falling-quickly, falling, stable, rising, rising-quickly.
+The direction and speed glucose is moving at the latest Reading — one of falling-quickly, falling, stable, rising, rising-quickly. It is the sensor's own, smoothed by the sensor. The Forecast also computes a rate from the last 15 minutes of Readings; when that rate contradicts the Trend (faster than 0.1 mmol/L per minute while the Trend is stable, or the opposite direction) the trend is **uncertain**: both are shown, and neither is acted on alone.
 _Avoid_: arrow (that's the glyph), slope, delta.
+
+**Sensor Artifact**:
+A stretch of Readings taken for the sensor rather than glucose. The one kind found is a likely **compression low** from lying on the sensor: between 23:00 and 07:00, a Low Reading more than 1.0 mmol/L under the highest Reading of the 15 minutes before it and more than 1.0 under the highest of the 20 minutes after it, with no Meal logged from the start of the fall until 30 minutes after it. It runs from the peak before the fall to the peak after. Found only once the recovery is in History, so never while the Reading is still Low. Shown on the graph as "likely sensor artifact"; left out of **Time in Range**, the snapshot's figures and lows, **Calibration**, the **Track Record** and the Forecast's trend. A fresh Low Reading still raises its **Alert**.
+_Avoid_: noise, glitch, false low.
 
 **Reference Range**:
 The glucose band considered in-range (the "green" zone). Consensus adult target is 3.9–10.0 mmol/L.
@@ -45,7 +49,7 @@ A notification that the latest live **Reading** is Low or High, raised when it e
 _Avoid_: alarm (that's the Libre app's own feature, which sugarbar does not replace), warning.
 
 **Early Warning**:
-An **Alert** raised from the **Forecast** instead of the latest Reading: "heading low" when it crosses the low threshold within the low lead time (30 min by default, on once Alerts are on), "heading high" when it crosses the high threshold within the high lead time (60 min by default, opt-in). "Heading low" and "falling fast" are judged on the Forecast without **Meal Plans** whose time has not come: carbs nobody has eaten yet never hide a low, so a Bolus taken well ahead of a planned Meal can warn until the plan's time. "Heading high" uses the Forecast as shown. Quiet while the latest Reading is already Low (or High), since the glucose Alert covers that. Asks the user to check, and for lows to consider carbs; never names an amount. "Falling fast" is the third kind: the CGM trend is falling and the Forecast goes under 4.5 mmol/L (adjustable) within 20 minutes (adjustable); it only tells, it never suggests what to do. Needs **Therapy Settings**, like the Forecast; while there is a live Reading but no Forecast, an Early Warning already raised is kept as it is, neither repeated nor counted as over.
+An **Alert** raised from the **Forecast** instead of the latest Reading: "heading low" when it crosses the low threshold within the low lead time (30 min by default, on once Alerts are on), "heading high" when it crosses the high threshold within the high lead time (60 min by default, opt-in). "Heading low" and "falling fast" are judged on the Forecast without **Meal Plans** whose time has not come: carbs nobody has eaten yet never hide a low, so a Bolus taken well ahead of a planned Meal can warn until the plan's time. "Heading high" uses the Forecast as shown. Quiet while the latest Reading is already Low (or High), since the glucose Alert covers that. Asks the user to check, and for lows to consider carbs; never names an amount. "Falling fast" is the third kind: the CGM trend is falling and the Forecast goes under 4.5 mmol/L (adjustable) within 20 minutes (adjustable); it only tells, it never suggests what to do. While the trend is **uncertain** (the computed rate contradicts the sensor's own **Trend**), falling fast stays quiet and "heading low" reads the Forecast from insulin and carbs alone, so neither is raised on the computed rate by itself. Needs **Therapy Settings**, like the Forecast; while there is a live Reading but no Forecast, an Early Warning already raised is kept as it is, neither repeated nor counted as over.
 _Avoid_: predictive alarm, prediction alert.
 
 **Server Alert**:
@@ -215,7 +219,8 @@ _Avoid_: initial import, onboarding.
 - A Suggestion from **Replaying** moves a setting at most 20% at a time; while an insulin timing Suggestion is pending, no absorption time is suggested.
 - A **Calibration Proposal** changes **Therapy Settings** only when the user approves it, and it is dropped once the settings it was made against have changed.
 - Every change to **Therapy Settings** (by hand, an accepted **Suggestion**, an approved **Calibration Proposal**, a rollback) keeps a **Therapy Version** and goes in the **Change Log**.
-- **Calibration** also leaves out Readings where glucose rose more than insulin explains with no **Meal** logged; that is found from History, not marked as an **Excluded Day**.
+- **Calibration** also leaves out Readings where glucose rose more than insulin explains with no **Meal** logged, and Readings in a **Sensor Artifact**; both are found from History, not marked as an **Excluded Day**. The rise out of a Sensor Artifact is not taken for carbs nobody logged.
+- A **Sensor Artifact** changes no stored **Reading**: History keeps every value, and each figure that leaves the artifact out says so.
 - The **Forecast Log** stays on its device; **Sync** carries the settings it was made with, not the log.
 - A **Claude Snapshot** covers exactly the range selected on the chart; beyond 3 days, days before the last 3 collapse to one line each.
 - Meals live in each device's App Group (phone and widget; the Mac on its own). Eaten phone Meals are mirrored to Apple Health (carbs, plus fat, protein and energy when known), and editing or deleting one updates or removes its Health samples; Meal Plans and Mac Meals are not. With **Sync**, a Meal logged on one device reaches the other; the phone mirrors Meals that arrive through Sync to Apple Health too, and the Mac never writes Health. Eaten Meals reach Glooko only through the **Glooko Bridge**, and carbs logged in the Glooko app come back as Meals through it.

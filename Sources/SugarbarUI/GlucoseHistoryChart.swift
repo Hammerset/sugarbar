@@ -13,6 +13,7 @@ public struct GlucoseHistoryChart: View {
     private let doses: [InsulinDose]
     private let meals: [Meal]
     private let forecast: [ForecastPoint]
+    private let artifacts: [SensorArtifact]
     private let thresholds: Thresholds
     private let latest: Reading?
     private let valueTint: Color
@@ -36,10 +37,12 @@ public struct GlucoseHistoryChart: View {
         self.series = downsample(series, maxPoints: maxLinePoints)
         if span > 7 * 86400 + 60 {
             self.segments = []
+            self.artifacts = []
             self.envelope = glucoseEnvelope(series, over: xDomain, slices: span > 31 * 86400 ? Int(span / 86400) : 120)
         } else {
             self.segments = splitAtGaps(self.series, gap: max(30 * 60, 5 * span / Double(maxLinePoints)))
             self.envelope = []
+            self.artifacts = compressionLows(readings: series, meals: meals, thresholds: thresholds)
         }
         self.doses = markerBucket.map { aggregateDoses(doses, bucket: $0) } ?? doses
         self.meals = markerBucket.map { aggregateMeals(meals, bucket: $0) } ?? meals
@@ -82,6 +85,21 @@ public struct GlucoseHistoryChart: View {
                 RuleMark(y: .value("Threshold", line.value))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(line.color.opacity(0.4))
+            }
+
+            ForEach(artifacts, id: \.start) { artifact in
+                RectangleMark(
+                    xStart: .value("Artifact start", artifact.start.addingTimeInterval(-artifactPadding)),
+                    xEnd: .value("Artifact end", artifact.end.addingTimeInterval(artifactPadding))
+                )
+                .foregroundStyle(.gray.opacity(0.25))
+                .annotation(position: .top, spacing: 2, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
+                    if showsMarkerLabels, !isMultiDay {
+                        Text("likely sensor artifact")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             ForEach(segments.indices, id: \.self) { index in
@@ -235,6 +253,9 @@ public struct GlucoseHistoryChart: View {
 
     private var showsMarkerLabels: Bool { markerBucket == nil }
 
+    /// Keeps a one-Reading artifact wide enough to see.
+    private var artifactPadding: TimeInterval { max(60, displaySpan / 400) }
+
     /// About a label's width in time, so markers closer than that share one label.
     private var labelTolerance: TimeInterval { displaySpan / 20 }
 
@@ -301,6 +322,10 @@ public struct GlucoseHistoryChart: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(reading.timestamp, format: pointTimeFormat)
                         .foregroundStyle(.secondary)
+                    if artifacts.contains(where: { $0.contains(reading.timestamp) }) {
+                        Text("Likely sensor artifact")
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(doses) { dose in
                         Text("\(dose.timestamp, format: markerTimeFormat) · \(formatUnits(dose.units)) u · \(dose.insulinName ?? dose.kind.label)\(dose.isManual ? " · entered" : "")")
                             .fontWeight(.semibold)
