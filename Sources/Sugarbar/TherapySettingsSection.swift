@@ -15,6 +15,18 @@ struct TherapySettingsSection: View {
     }
 
     var body: some View {
+        if let proposal = model.therapyProposal {
+            Section {
+                TherapyProposalRows(proposal: proposal, onApprove: model.approveTherapyProposal, onReject: model.rejectTherapyProposal)
+            } header: {
+                Text("Proposed Therapy Settings")
+            } footer: {
+                Text(TherapyProposalRows.note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
         Section {
             ForEach(model.therapySuggestions, id: \.quantity) { suggestion in
                 TherapySuggestionRow(

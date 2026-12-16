@@ -97,7 +97,8 @@ public struct AttentionItem: Identifiable, Equatable {
     public let opensMeal: Bool
 }
 
-/// Only what needs the user now: no data, a predicted low, a split dose or a planned meal that is due, a sync error.
+/// Only what needs the user now: no data, a predicted low, a split dose or a planned meal that is due, a Therapy Proposal
+/// waiting for approval, a sync error.
 public func attentionItems(
     content: BarContent,
     statusMessage: String?,
@@ -120,6 +121,9 @@ public func attentionItems(
     }
     for meal in activeMealPlans(meals, now: now) where isDue(meal, now: now) {
         items.append(AttentionItem(id: meal.id.uuidString, systemImage: meal.isPlanned ? "fork.knife" : "syringe", text: mealReminderLine(meal), tone: meal.isPlanned ? .neutral : .warning, opensMeal: true))
+    }
+    if let proposal = settings.visibleTherapyProposal {
+        items.append(AttentionItem(id: "therapyProposal", systemImage: "text.bubble", text: "\(proposal.source) proposes \(proposal.changeSummary). Review it in Therapy Settings.", tone: .neutral, opensMeal: false))
     }
     for (index, error) in syncErrors.enumerated() {
         items.append(AttentionItem(id: "sync\(index)", systemImage: "exclamationmark.icloud", text: error, tone: .warning, opensMeal: false))

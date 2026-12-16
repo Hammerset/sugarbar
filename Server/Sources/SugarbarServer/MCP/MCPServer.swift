@@ -10,7 +10,8 @@ struct MCPServer {
     user's time zone unless a tool says otherwise; inputs take ISO 8601 (with or without an offset) or a date. \
     Pen Doses appear only after the pen syncs to Glooko; a manual Dose stands in until then and is dropped once its pen Dose arrives. \
     Writing tools change the user's real records on every device and in Glooko: only log what the user asked to log. \
-    Therapy settings and calibration proposals are read-only here; the user approves changes in the app.
+    Therapy settings and calibration proposals are read-only here: `propose_therapy_settings` only proposes a carb ratio or \
+    insulin sensitivity, and the user approves or rejects it in the app.
     """
 
     func handle(method: String, params: [String: JSONValue]) async throws -> JSONValue {

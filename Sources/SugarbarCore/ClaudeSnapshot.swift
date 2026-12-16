@@ -368,6 +368,9 @@ private struct SnapshotBuilder {
             lines.append("Suggestions the app has learned but the user has NOT accepted (the settings above are still in use):")
             lines += suggestions.map { "- \($0.text)" }
         }
+        if let proposal = settings.visibleTherapyProposal {
+            lines.append("Proposed by \(proposal.source), waiting for the user's approval (the settings above are still in use): \(proposal.changeSummary).")
+        }
         return lines.joined(separator: "\n")
     }
 

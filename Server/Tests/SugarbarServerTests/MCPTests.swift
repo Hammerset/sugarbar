@@ -43,7 +43,7 @@ private typealias JSON = SugarbarServer.JSONValue
             }
             let names = Set(tools.compactMap { $0.objectValue?["name"]?.stringValue })
             #expect(names == ["summary", "get_glucose", "get_doses", "get_meals", "get_state_at", "get_learned_therapy",
-                              "log_meal", "edit_meal", "delete_meal", "log_dose", "delete_dose"])
+                              "log_meal", "edit_meal", "delete_meal", "log_dose", "delete_dose", "propose_therapy_settings"])
 
             #expect(try await client.rpc(token: token, "resources/list").error == -32601)
             #expect(try await client.rpc(token: token, "tools/call", ["name": .string("nope")]).error == -32602)
@@ -152,6 +152,50 @@ private typealias JSON = SugarbarServer.JSONValue
 
             let state = try await client.tool(token: token, "get_state_at", [:])
             #expect(state.contains("Forecast from the") && state.contains("insulin sensitivity 1 u lowers 2.5 mmol/L"))
+        }
+    }
+
+    @Test func aTherapyProposalIsStoredForTheAppsAndChangesNoSettings() async throws {
+        let token = try await createAccount()
+        let now = Date()
+        let reason = "Repeated lows after meal and correction doses, 8-13 Dec; learned carb ratio 12.9 from 6 meals."
+        try await withServer { client in
+            let therapy = TherapySettings(insulinSensitivity: 3, carbRatio: 12)
+            _ = try await client.sync(token: token, changes: [Change(kind: "therapy", id: "default", updatedAt: Timestamps.format(now), payload: try JSON(encoding: therapy))])
+
+            #expect(try await client.tool(token: token, "propose_therapy_settings", ["carb_ratio": .int(13), "reason": .string("  ")]).hasPrefix("Not proposed: A reason"))
+            #expect(try await client.tool(token: token, "propose_therapy_settings", ["carb_ratio": .int(500), "reason": .string(reason)]).hasPrefix("Not proposed: Carb ratio must be"))
+            #expect(try await client.tool(token: token, "propose_therapy_settings", ["carb_ratio": .int(12), "reason": .string(reason)]).hasPrefix("Not proposed: Those are already"))
+
+            let first = try await client.tool(token: token, "propose_therapy_settings", ["carb_ratio": .int(14), "reason": .string("First")])
+            #expect(first.hasPrefix("Proposed: Carb ratio"))
+            let text = try await client.tool(token: token, "propose_therapy_settings", [
+                "carb_ratio": .int(13), "insulin_sensitivity": .double(3.5), "reason": .string(reason),
+            ])
+            #expect(text.hasPrefix("Proposed: ") && text.contains("replaces the earlier proposal"))
+
+            let records = try await client.syncAll(token: token)
+            let record = try #require(records.first { $0.kind == "therapyProposal" && $0.id == "default" })
+            let proposal = try #require(try JSONDecoder().decode(TherapyProposalRecord.self, from: JSONEncoder().encode(record.payload)).proposal)
+            #expect(proposal.isPending && proposal.reason == reason && proposal.source == "Claude")
+            #expect(proposal.changes == [.init(quantity: .carbRatio, current: 12, proposed: 13), .init(quantity: .insulinSensitivity, current: 3, proposed: 3.5)])
+            let stored = try #require(records.first { $0.kind == "therapy" })
+            #expect(try JSONDecoder().decode(TherapySettings.self, from: JSONEncoder().encode(stored.payload)) == therapy)
+
+            let learned = try await client.tool(token: token, "get_learned_therapy", ["include_calibration": .bool(false)])
+            #expect(learned.contains("## Therapy proposal\nWaiting for approval in the app; made "))
+            #expect(try await client.tool(token: token, "summary", ["hours": .int(4)]).contains("Proposed by Claude, waiting for the user's approval"))
+
+            // The app approves it: the proposal record comes back approved, with the new settings.
+            let approved = Settings(thresholds: .standard, pollCadence: 60, selectedPatientId: nil, disclaimerAcknowledged: true, therapy: therapy, therapyProposal: proposal)
+                .approvingTherapyProposal(proposal, at: now.addingTimeInterval(1))
+            _ = try await client.sync(token: token, changes: [
+                Change(kind: "therapy", id: "default", updatedAt: Timestamps.format(now.addingTimeInterval(1)), payload: try JSON(encoding: approved.therapy)),
+                Change(kind: "therapyProposal", id: "default", updatedAt: Timestamps.format(now.addingTimeInterval(1)), payload: try JSON(encoding: TherapyProposalRecord(proposal: approved.therapyProposal))),
+            ])
+            let after = try await client.tool(token: token, "get_learned_therapy", ["include_calibration": .bool(false)])
+            #expect(after.contains("## Therapy proposal\nApproved on "))
+            #expect(after.contains("carb ratio 1 u per 13 g"))
         }
     }
 

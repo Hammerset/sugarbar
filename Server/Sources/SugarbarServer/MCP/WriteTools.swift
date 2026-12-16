@@ -5,7 +5,7 @@ import SugarbarCore
 /// Writes the same sync records the apps write, so both apps pick them up on their next sync and
 /// the Glooko bridge sends them on (and removes a manual Dose once its pen Dose arrives).
 enum WriteTools {
-    static let all: [MCPTool] = [logMeal, editMeal, deleteMeal, logDose, deleteDose]
+    static let all: [MCPTool] = [logMeal, editMeal, deleteMeal, logDose, deleteDose, proposeTherapySettings]
 
     /// A retried tool call must not log the same insulin or carbs twice.
     static let duplicateWindow: TimeInterval = 10 * 60
@@ -167,6 +167,43 @@ enum WriteTools {
         else { throw ToolError("No manual Dose with id \(id).") }
         try await delete(tool, kind: AccountData.manualDoseKind, id: id)
         return "Deleted manual \(dose.kind.rawValue) \(formatUnits(dose.units)) u at \(clock.format(dose.timestamp, "EEE HH:mm"))."
+    }
+
+    static let proposeTherapySettings = MCPTool(
+        name: "propose_therapy_settings",
+        title: "Propose a carb ratio or insulin sensitivity",
+        description: """
+        Proposes new working values for the carb ratio and/or insulin sensitivity, with the reason, for the user to approve or \
+        reject in the app (Settings → Therapy Settings). Nothing changes until they approve it there; approving keeps a Therapy \
+        Settings version and a change log entry with the reason. Only when the user asked for the proposal. A new proposal \
+        replaces one still waiting. Check get_learned_therapy first for the working values and the evidence.
+        """,
+        properties: [
+            "carb_ratio": Schema.number("Grams of carbs one unit of bolus covers (\(formatRange(TherapySettings.carbRatioRange)))."),
+            "insulin_sensitivity": Schema.number("mmol/L one unit of bolus lowers glucose (\(formatRange(TherapySettings.sensitivityRange)))."),
+            "reason": Schema.string("Why, in a sentence or two; shown to the user and kept with the change (at most \(TherapyProposal.maximumReasonLength) characters)."),
+        ],
+        required: ["reason"],
+        readOnly: false
+    ) { tool, arguments in
+        let carbRatio = try arguments.number("carb_ratio")
+        let sensitivity = try arguments.number("insulin_sensitivity")
+        let reason = try arguments.string("reason") ?? ""
+        let settings = try await tool.data.settings()
+        let proposal: TherapyProposal
+        switch TherapyProposal.make(carbRatio: carbRatio, insulinSensitivity: sensitivity, reason: reason, against: settings.therapy, at: tool.now) {
+        case let .success(made): proposal = made
+        case let .failure(error): throw ToolError("Not proposed: \(error.message)")
+        }
+        let replaced = settings.visibleTherapyProposal
+        try await store(tool, kind: TherapyProposalRecord.kind, id: "default", payload: TherapyProposalRecord(proposal: proposal))
+        var text = "Proposed: \(proposal.changeSummary). It waits for the user to approve or reject it in the app; nothing changes until then."
+        if let replaced { text += " It replaces the earlier proposal (\(replaced.changeSummary))." }
+        return text
+    }
+
+    private static func formatRange(_ range: ClosedRange<Double>) -> String {
+        "\(formatTherapyNumber(range.lowerBound))–\(formatTherapyNumber(range.upperBound))"
     }
 
     struct MealFields {

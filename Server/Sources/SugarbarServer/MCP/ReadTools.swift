@@ -310,7 +310,8 @@ enum MCPTools {
         title: "Learned settings and calibration",
         description: """
         What the app learns from History: insulin sensitivity and carb ratio estimated from correction and meal episodes (by time of day), \
-        suggestions the user has not accepted, the Forecast calibration proposal waiting for approval in the app, every Therapy Settings \
+        suggestions the user has not accepted, the latest Therapy Proposal (propose_therapy_settings) and what became of it, \
+        the Forecast calibration proposal waiting for approval in the app, every Therapy Settings \
         version and the recent change log. Read-only: approving or rejecting happens in the app. The calibration searches 90 days and can take a while.
         """,
         properties: timeZoneProperty.merging([
@@ -351,6 +352,10 @@ enum MCPTools {
         lines.append("")
         lines.append("## Suggestions not accepted")
         lines += suggestions.isEmpty ? ["None."] : suggestions.map { "- \($0.text)" }
+
+        lines.append("")
+        lines.append("## Therapy proposal")
+        lines.append(proposalLine(settings, clock: clock))
 
         if includeCalibration {
             lines.append("")
@@ -404,5 +409,19 @@ enum MCPTools {
             lines.append("Days left out of calibration: " + kept.excludedDays.map { "\($0.day) (\($0.reason.label))" }.joined(separator: ", ") + ".")
         }
         return lines.joined(separator: "\n")
+    }
+
+    static func proposalLine(_ settings: Settings, clock: LocalClock) -> String {
+        guard let proposal = settings.therapyProposal else { return "None made." }
+        let made = "made \(clock.format(proposal.date)) by \(proposal.source): \(proposal.changeSummary) — \(proposal.reason)"
+        let decided = proposal.decidedAt.map { " on \(clock.format($0))" } ?? ""
+        switch proposal.status {
+        case .approved: return "Approved\(decided); \(made)"
+        case .rejected: return "Rejected\(decided); \(made)"
+        case .pending:
+            return settings.visibleTherapyProposal == nil
+                ? "Out of date (the settings changed since), never decided; \(made)"
+                : "Waiting for approval in the app; \(made)"
+        }
     }
 }
