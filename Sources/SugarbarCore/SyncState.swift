@@ -9,6 +9,7 @@ public enum SyncKind: String, CaseIterable, Codable, Sendable {
     case dosing
     case alerts
     case therapyLearning
+    case therapyProposal
 
     var isSettings: Bool { self != .meal && self != .manualDose }
 

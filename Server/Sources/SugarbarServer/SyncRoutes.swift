@@ -39,7 +39,7 @@ enum Sync {
     static let clockTolerance: TimeInterval = 5 * 60
     /// The kinds the apps write; `glookoStatus` and `glookoBridge` are the server's own.
     static let kinds: Set<String> = [
-        "meal", "manualDose", "thresholds", "therapy", "dosing", "alerts", "therapyLearning", "historyUpload", "glookoSettings",
+        "meal", "manualDose", "thresholds", "therapy", "dosing", "alerts", "therapyLearning", "therapyProposal", "historyUpload", "glookoSettings",
     ]
 
     static func handle(request: Request, context: AppContext, db: PostgresClient) async throws -> SyncResponse {

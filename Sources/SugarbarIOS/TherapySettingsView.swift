@@ -15,6 +15,22 @@ struct TherapySettingsView: View {
 
     var body: some View {
         Form {
+            if let proposal = model.therapyProposal {
+                Section {
+                    TherapyProposalRows(
+                        proposal: proposal,
+                        onApprove: { proposal in
+                            model.approveTherapyProposal(proposal)
+                            therapy = model.settings.therapy
+                        },
+                        onReject: model.rejectTherapyProposal
+                    )
+                } header: {
+                    Text("Proposed Therapy Settings")
+                } footer: {
+                    Text(TherapyProposalRows.note)
+                }
+            }
             if !model.therapySuggestions.isEmpty {
                 Section {
                     ForEach(model.therapySuggestions, id: \.quantity) { suggestion in

@@ -92,7 +92,7 @@ struct AccountData: Sendable {
             """
             SELECT kind, payload::text FROM records
             WHERE account_id = \(accountId) AND id = 'default' AND NOT deleted
-              AND kind IN ('thresholds', 'therapy', 'dosing', 'alerts', 'therapyLearning')
+              AND kind IN ('thresholds', 'therapy', 'dosing', 'alerts', 'therapyLearning', 'therapyProposal')
             """,
             logger: logger
         )
@@ -111,6 +111,8 @@ struct AccountData: Sendable {
                 if let value = try? decoder.decode(AlertSettings.self, from: data) { settings.alerts = value }
             case "therapyLearning":
                 if let value = try? decoder.decode(TherapyLearning.self, from: data) { settings.therapyLearning = value }
+            case TherapyProposalRecord.kind:
+                if let value = try? decoder.decode(TherapyProposalRecord.self, from: data) { settings.therapyProposal = value.proposal }
             default: break
             }
         }

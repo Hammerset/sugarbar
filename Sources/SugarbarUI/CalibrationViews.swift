@@ -253,3 +253,41 @@ public struct TherapyVersionRows: View {
         return parts.isEmpty ? "No scored Forecasts yet" : parts.joined(separator: ", ") + " (\(card.forecastCount) Forecasts)"
     }
 }
+
+/// A Therapy Proposal from Claude: what it changes, the reason, and Approve / Reject.
+public struct TherapyProposalRows: View {
+    let proposal: TherapyProposal
+    let onApprove: (TherapyProposal) -> Void
+    let onReject: (TherapyProposal) -> Void
+
+    public init(proposal: TherapyProposal, onApprove: @escaping (TherapyProposal) -> Void, onReject: @escaping (TherapyProposal) -> Void) {
+        self.proposal = proposal
+        self.onApprove = onApprove
+        self.onReject = onReject
+    }
+
+    public static let note = "Proposed by Claude through the Sync Server. Nothing changes until you approve it; approving keeps the current settings as a version you can roll back to."
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Proposed by \(proposal.source)", systemImage: "text.bubble")
+            ForEach(proposal.changes, id: \.quantity) { change in
+                LabeledContent(change.quantity.name) {
+                    Text("\(change.current.map { change.quantity.format($0) } ?? "unset") → \(change.quantity.format(change.proposed))")
+                }
+            }
+            Text(proposal.reason)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(proposal.date.formatted(date: .abbreviated, time: .shortened))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Approve") { onApprove(proposal) }
+                    .buttonStyle(.borderedProminent)
+                Button("Reject") { onReject(proposal) }
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+        }
+    }
+}

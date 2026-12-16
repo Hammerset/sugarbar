@@ -31,6 +31,15 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
 
     var recordCount: Int { lock.withLock { records.count } }
 
+    /// A record the server writes itself (the MCP tools), stamped with the server's time.
+    func serverWrite(kind: String, id: String, at date: Date, payload: JSONValue) {
+        lock.withLock {
+            seq += 1
+            let change = SyncChange(kind: kind, id: id, updatedAt: SyncStamp(date: date), deleted: false, payload: payload, seq: seq)
+            records["\(kind)/\(id)"] = Stored(change: change, seq: seq)
+        }
+    }
+
     /// The same records in a rebuilt database: their seqs start again from 1.
     func rebuild() {
         lock.withLock {

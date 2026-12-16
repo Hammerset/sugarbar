@@ -322,6 +322,18 @@ open class GlucoseModel {
         updateSettings { $0 = $0.rejecting(proposal) }
     }
 
+    public var therapyProposal: TherapyProposal? { settings.visibleTherapyProposal }
+
+    public func approveTherapyProposal(_ proposal: TherapyProposal) {
+        updateSettings { $0 = $0.approvingTherapyProposal(proposal, at: Date()) }
+        recalibrate()
+        recomputeTherapyEstimate()
+    }
+
+    public func rejectTherapyProposal(_ proposal: TherapyProposal) {
+        updateSettings { $0 = $0.rejectingTherapyProposal(proposal, at: Date()) }
+    }
+
     public func rollBack(to version: TherapyVersion) {
         updateSettings { $0 = $0.rollingBack(to: version, at: Date()) }
         recalibrate()
