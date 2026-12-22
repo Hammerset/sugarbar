@@ -88,7 +88,7 @@ public struct FoodBacktest: Codable, Equatable, Sendable {
     public let errorWithout: Double
     public let errorWith: Double
     public let improved: Int
-    /// Times the Forecast showed no low where glucose was low at the horizon.
+    /// Forecasts made in the 2 hours before a low that did not show one by then.
     public let missedLowsWithout: Int
     public let missedLowsWith: Int
 
@@ -171,12 +171,17 @@ public func foodEffects(_ meals: [Meal], foods: [Food], settings: Settings) -> [
 }
 
 public struct FoodLearningOptions: Equatable, Sendable {
-    public var minimumOccasions = 6
+    public var minimumOccasions = 8
     public var minimumDays = 4
     /// The backtest starts once this many occasions came before.
-    public var minimumTraining = 3
+    public var minimumTraining = 4
     /// The pull towards the settings as they are: with n occasions the deviation counts n / (n + this).
     public var shrinkage = 4.0
+    /// Explanations whose error is within this share of each other count as equally good.
+    public var fitTolerance = 0.05
+    /// A low counts as shown when the Forecast reaches one no later than this after it began.
+    public var lowTolerance: TimeInterval = 15 * 60
+    public var lowHorizon: TimeInterval = 2 * 3600
     public var minimumImprovement = 0.05
     public var minimumAbsoluteImprovement = 0.1
     public var minimumImprovedShare = 0.6
@@ -260,8 +265,11 @@ private func foodVerdict(_ occasions: [FoodOccasion], food: Food, data: FoodResp
     ))
 }
 
-/// The size and speed that explain the occasions best, each occasion counting the same, pulled towards
+/// The size or speed that explains the occasions best, each occasion counting the same, pulled towards
 /// 1 for few occasions, bounded, and in steps of 0.05. Nil when that leaves nothing to adjust.
+/// An occasion that ended in a low shows only how fast glucose moved, and then fewer carbs and slower
+/// carbs look the same: of explanations about as good, the one with the fewest carbs is taken, so the
+/// Forecast does not count on carbs that may never come. Both change only if that is clearly better.
 func fitFood(_ occasions: [FoodOccasion], therapy: TherapySettings, options: FoodLearningOptions = .default) -> FoodFit? {
     guard let sensitivity = therapy.insulinSensitivity, let ratio = therapy.carbRatio, !occasions.isEmpty else { return nil }
     func error(_ fit: FoodFit) -> Double {
@@ -272,14 +280,22 @@ func fitFood(_ occasions: [FoodOccasion], therapy: TherapySettings, options: Foo
             return total + misses.reduce(0, +) / Double(max(1, misses.count))
         }
     }
-    var best = FoodFit(carbFactor: 1, timeFactor: 1)
-    var lowest = error(best)
-    for size in stride(from: 0.5, through: 1.5, by: 0.05) {
-        for time in stride(from: 0.5, through: 2.0, by: 0.1) {
-            let fit = FoodFit(carbFactor: size, timeFactor: time)
-            let value = error(fit)
-            if value < lowest - 1e-9 { (best, lowest) = (fit, value) }
-        }
+    let sizes = (10...30).map { Double($0) / 20 }
+    let times = (5...20).map { Double($0) / 10 }
+    func best(_ fits: [FoodFit]) -> (fit: FoodFit, error: Double) {
+        fits.map { ($0, error($0)) }.min { $0.1 < $1.1 }!
+    }
+    let asLogged = FoodFit(carbFactor: 1, timeFactor: 1)
+    let single = [best(sizes.map { FoodFit(carbFactor: $0, timeFactor: 1) }), best(times.map { FoodFit(carbFactor: 1, timeFactor: $0) })]
+    let both = best(sizes.flatMap { size in times.map { FoodFit(carbFactor: size, timeFactor: $0) } })
+    func isAboutAsGood(_ value: Double, as other: Double) -> Bool { value <= other * (1 + options.fitTolerance) + 0.01 }
+    let best: FoodFit
+    if isAboutAsGood(error(asLogged), as: both.error) {
+        return nil
+    } else if let chosen = single.filter({ isAboutAsGood($0.error, as: both.error) }).min(by: { $0.fit.carbFactor < $1.fit.carbFactor }) {
+        best = chosen.fit
+    } else {
+        best = both.fit
     }
     let weight = Double(occasions.count) / (Double(occasions.count) + options.shrinkage)
     func settled(_ raw: Double, _ range: ClosedRange<Double>) -> Double {
@@ -319,16 +335,19 @@ func backtestFood(_ occasions: [FoodOccasion], data: FoodResponseData, rules: Fo
                 )?.points
             }
             guard let plain = made([:]), let adjusted = effects.isEmpty ? plain : made(effects) else { continue }
+            if let firstLow = occasion.firstLow, time < firstLow, firstLow.timeIntervalSince(time) <= options.lowHorizon {
+                func shows(_ points: [ForecastPoint]) -> Bool {
+                    points.contains { $0.value < low && $0.date <= firstLow.addingTimeInterval(options.lowTolerance) }
+                }
+                if !shows(plain) { missedWithout += 1 }
+                if !shows(adjusted) { missedWith += 1 }
+            }
             for minutes in options.horizons {
                 let index = Int(Double(minutes) * 60 / forecastStep)
                 let target = time.addingTimeInterval(Double(minutes) * 60)
                 guard target <= occasion.cleanUntil, index < plain.count, index < adjusted.count,
                       let actual = actualGlucose(at: target, sortedReadings: data.readings) else { continue }
                 errors.append((abs(plain[index].value - actual), abs(adjusted[index].value - actual)))
-                if actual < low {
-                    if plain[index].value >= low { missedWithout += 1 }
-                    if adjusted[index].value >= low { missedWith += 1 }
-                }
             }
         }
         guard !errors.isEmpty else { continue }

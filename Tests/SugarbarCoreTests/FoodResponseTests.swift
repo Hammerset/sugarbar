@@ -111,10 +111,10 @@ private func remade(_ meal: Meal, carbs: Double? = nil, foods: [MealFood]? = nil
     }
 
     @Test func fewOccasionsProposeNothingHoweverClear() {
-        for days in 0...5 {
+        for days in 0...7 {
             let history = adjusted(days: days)
             let learning = learnFood(history.food, in: history.data())
-            #expect(learning.verdict == .notEnough(clean: days, needed: 6))
+            #expect(learning.verdict == .notEnough(clean: days, needed: 8))
         }
     }
 
@@ -124,7 +124,7 @@ private func remade(_ meal: Meal, carbs: Double? = nil, foods: [MealFood]? = nil
         // 12 occasions count for three quarters of the 20% found.
         #expect(proposal.carbFactor == 1.15)
         #expect(proposal.backtest.errorWith < proposal.backtest.errorWithout)
-        #expect(proposal.backtest.occasions == 9)
+        #expect(proposal.backtest.occasions == 8)
         let extreme = adjusted(size: 1.5, days: 40)
         #expect(learnFood(extreme.food, in: extreme.data()).proposal?.carbFactor == FoodAdjustment.carbFactorRange.upperBound)
         let slow = adjusted(size: 1, time: 1.5, days: 20)
@@ -163,8 +163,8 @@ private func remade(_ meal: Meal, carbs: Double? = nil, foods: [MealFood]? = nil
             doses: data.boluses, meals: data.meals, notes: [], settings: data.settings, now: data.now, calendar: data.calendar
         )
         #expect(backtestFood(upToDay6, data: changed, rules: rules, options: options) == before)
-        // And the first tested occasion has only the three before it to learn from.
-        #expect(before.occasions == 4)
+        // And the first tested occasion has only the four before it to learn from.
+        #expect(before.occasions == 3)
     }
 
     @Test func noiseAloneIsRarelyProposed() {
