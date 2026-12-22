@@ -30,7 +30,9 @@ final class LiveActivityController {
 
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private let authorization = ActivityAuthorizationInfo()
-    @ObservationIgnored private var state: LockScreenState?
+    /// Starts as the last one saved: iOS can launch the app in the background to hand over a token, before anything is
+    /// polled, and the server must not take that for being signed out. Signing out clears the saved one.
+    @ObservationIgnored private var state = LockScreenStateStore().load()
     @ObservationIgnored private var observed: Set<String> = []
     /// Ones this app ended itself, so their end is not taken for the user swiping them away.
     @ObservationIgnored private var ended: Set<String> = []
@@ -103,8 +105,8 @@ final class LiveActivityController {
                 switch state {
                 case .dismissed:
                     let age = Date().timeIntervalSince1970 - Double(activity.attributes.startedAt)
-                    // Past 8 hours it is iOS that removed it.
-                    if !ended.contains(activity.id), running.isEmpty, age < LiveActivityLifetime.maximum { wasDismissed = true }
+                    // That late it is the server or iOS that removed it.
+                    if !ended.contains(activity.id), running.isEmpty, age < LiveActivityLifetime.endAfter { wasDismissed = true }
                     await register()
                 case .ended:
                     // iOS would leave the last value on the Lock Screen for hours.
