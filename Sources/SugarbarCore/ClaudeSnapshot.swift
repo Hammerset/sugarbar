@@ -19,6 +19,9 @@ public func claudeSnapshot(
     forecast: Forecast?,
     forecastReview: ForecastReview?,
     settings: Settings,
+    foods: [Food] = [],
+    foodLearning: [UUID: FoodLearning] = [:],
+    notes: [ContextNote] = [],
     suggestions: [TherapySuggestion],
     window: HistoryWindow,
     now: Date,
@@ -36,6 +39,9 @@ public func claudeSnapshot(
         forecast: forecast,
         forecastReview: forecastReview,
         settings: settings,
+        foods: foods,
+        foodLearning: foodLearning,
+        notes: notes,
         suggestions: suggestions,
         window: window,
         now: now,
@@ -53,6 +59,9 @@ public func claudeSnapshot(
     forecast: Forecast?,
     forecastReview: ForecastReview?,
     settings: Settings,
+    foods: [Food] = [],
+    foodLearning: [UUID: FoodLearning] = [:],
+    notes: [ContextNote] = [],
     suggestions: [TherapySuggestion],
     window: HistoryWindow,
     now: Date = Date(),
@@ -68,6 +77,9 @@ public func claudeSnapshot(
         forecast: forecast,
         forecastReview: forecastReview,
         settings: settings,
+        foods: foods,
+        foodLearning: foodLearning,
+        notes: notes,
         suggestions: suggestions,
         window: window,
         now: now,
@@ -85,6 +97,9 @@ private struct SnapshotBuilder {
     let forecast: Forecast?
     let forecastReview: ForecastReview?
     let settings: Settings
+    let foods: [Food]
+    let foodLearning: [UUID: FoodLearning]
+    let notes: [ContextNote]
     let suggestions: [TherapySuggestion]
     let window: HistoryWindow
     let now: Date
@@ -109,7 +124,8 @@ private struct SnapshotBuilder {
     }
 
     func build() -> String {
-        [header(), current(), glucose(), insulin(), food(), onBoard(), therapySection()]
+        [header(), current(), glucose(), insulin(), food(), personalContext(), onBoard(), therapySection()]
+            .compactMap(\.self)
             .joined(separator: "\n\n") + "\n"
     }
 
@@ -310,6 +326,13 @@ private struct SnapshotBuilder {
         return lines.joined(separator: "\n")
     }
 
+    private func personalContext() -> String? {
+        personalContextLines(
+            notes: notes, foods: foods, learning: foodLearning, meals: eaten + planned, settings: settings,
+            span: viewStart...now, now: now, format: { format($0, "EEE yyyy-MM-dd HH:mm") }
+        ).map { (["## Personal context"] + $0).joined(separator: "\n") }
+    }
+
     private func planDetail(_ meal: Meal) -> String {
         meal.plan?.doseText.map { ", " + $0 } ?? ""
     }
@@ -343,6 +366,9 @@ private struct SnapshotBuilder {
         if let high = forecast.highCrossing { outlook.append("predicted above \(mmol(thresholds.high)) at \(format(high, "HH:mm"))") }
         if forecast.isUncertain { outlook.append("the CGM trend and the insulin-and-carbs model disagree, so it is less certain than usual") }
         if !outlook.isEmpty { lines.append("Forecast " + outlook.joined(separator: "; ") + ".") }
+        if !forecast.foodEffects.isEmpty {
+            lines.append("Approved food adjustments counted in this Forecast: \(forecast.foodEffects.map(\.quoted).joined(separator: "; ")). Predicted lows use the lower of the Forecast with and without them; Carbs on Board and the dose calculation leave them out.")
+        }
         lines.append("The Forecast is the app's Loop-style model from Bolus Doses, logged Meals and the recent trend; basal is assumed to hold glucose flat.")
         if let card = forecastReview?.trackRecord, let accuracy = forecastAccuracyText(card) {
             lines.append("Forecast accuracy, last \(trackRecordDays) days (mean absolute error, bias = predicted minus actual): \(accuracy).")

@@ -105,6 +105,10 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
     public let carbAbsorption: CarbAbsorption
     public let state: MealState
     public let plan: MealPlan?
+    public let fibreGrams: Double?
+    /// The Foods it was made of, as logged. Nil when it never had any, empty when they were taken off,
+    /// so a copy that lost them to an app version that does not know Foods can be told apart.
+    public let foods: [MealFood]?
 
     public init(
         id: UUID = UUID(),
@@ -118,7 +122,9 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
         absorption: AbsorptionSpeed? = nil,
         carbAbsorption: CarbAbsorption = .normal,
         state: MealState = .eaten,
-        plan: MealPlan? = nil
+        plan: MealPlan? = nil,
+        fibreGrams: Double? = nil,
+        foods: [MealFood]? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -132,6 +138,8 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
         self.carbAbsorption = carbAbsorption
         self.state = state
         self.plan = plan
+        self.fibreGrams = fibreGrams
+        self.foods = foods
     }
 
     public var isEaten: Bool { state == .eaten }
@@ -142,16 +150,28 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
 
     /// Grams absorbed by `date`, linearly over the absorption time.
     public func carbsAbsorbed(at date: Date, therapy: TherapySettings) -> Double {
-        let elapsed = date.timeIntervalSince(timestamp)
-        return carbsGrams * min(max(elapsed / absorptionTime(therapy), 0), 1)
+        carbsAbsorbed(at: date, therapy: therapy, effect: nil)
     }
+
+    /// The same for a Meal whose Food is known to act differently.
+    func carbsAbsorbed(at date: Date, therapy: TherapySettings, effect: FoodEffect?) -> Double {
+        let elapsed = date.timeIntervalSince(timestamp)
+        let duration = absorptionTime(therapy) * (effect?.timeFactor ?? 1)
+        return carbsGrams * (effect?.carbFactor ?? 1) * min(max(elapsed / duration, 0), 1)
+    }
+
     public var isPlanned: Bool { state == .planned }
 
-    public func with(state: MealState) -> Meal {
+    public func with(state: MealState) -> Meal { copy(state: state, fibreGrams: fibreGrams, foods: foods) }
+
+    /// The same Meal with the Foods and fibre of `other`.
+    func withFoods(of other: Meal) -> Meal { copy(state: state, fibreGrams: other.fibreGrams, foods: other.foods) }
+
+    private func copy(state: MealState, fibreGrams: Double?, foods: [MealFood]?) -> Meal {
         Meal(
             id: id, timestamp: timestamp, carbsGrams: carbsGrams, summary: summary, estimatedCarbsGrams: estimatedCarbsGrams,
             fatGrams: fatGrams, proteinGrams: proteinGrams, energyKcal: energyKcal, absorption: absorption,
-            carbAbsorption: carbAbsorption, state: state, plan: plan
+            carbAbsorption: carbAbsorption, state: state, plan: plan, fibreGrams: fibreGrams, foods: foods
         )
     }
 
@@ -170,6 +190,8 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
         carbAbsorption = (try? container.decodeIfPresent(CarbAbsorption.self, forKey: .carbAbsorption)) ?? .normal
         state = (try? container.decodeIfPresent(MealState.self, forKey: .state)) ?? .eaten
         plan = try? container.decodeIfPresent(MealPlan.self, forKey: .plan)
+        fibreGrams = try container.decodeIfPresent(Double.self, forKey: .fibreGrams)
+        foods = (try? container.decodeIfPresent([MealFood].self, forKey: .foods)) ?? nil
     }
 }
 
@@ -220,10 +242,11 @@ public func formatGrams(_ grams: Double) -> String {
 }
 
 /// "fat 20 g · protein 31 g · 640 kcal", leaving out what is unknown; nil when nothing is.
-public func macroLine(fat: Double?, protein: Double?, energy: Double?, absorption: AbsorptionSpeed? = nil) -> String? {
+public func macroLine(fat: Double?, protein: Double?, energy: Double?, absorption: AbsorptionSpeed? = nil, fibre: Double? = nil) -> String? {
     var parts: [String] = []
     if let fat { parts.append("fat \(formatGrams(fat)) g") }
     if let protein { parts.append("protein \(formatGrams(protein)) g") }
+    if let fibre { parts.append("fibre \(formatGrams(fibre)) g") }
     if let energy { parts.append("\(formatGrams(energy)) kcal") }
     if let absorption { parts.append("\(absorption.label) absorption") }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")

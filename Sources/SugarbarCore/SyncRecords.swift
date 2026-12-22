@@ -22,6 +22,8 @@ struct RemoteRecord {
 /// Reads and writes the records the engine syncs, in the app's own stores.
 struct SyncLocalRecords {
     let meals: MealStore
+    let foods: FoodStore
+    let notes: ContextNoteStore
     let history: HistoryStore
     let settings: SettingsStore
 
@@ -31,6 +33,8 @@ struct SyncLocalRecords {
             return Dictionary(meals.load().compactMap { meal in record(meal, timestamp: meal.timestamp).map { (meal.id.uuidString, $0) } }) { $1 }
         case .manualDose:
             return Dictionary(history.allDoses().filter(\.isManual).compactMap { dose in record(dose, timestamp: dose.timestamp).map { (dose.id, $0) } }) { $1 }
+        case .food: return personalRecords(foods)
+        case .contextNote: return personalRecords(notes)
         default:
             guard let record = settingsRecord(kind, of: settings.load()) else { return [:] }
             return [SyncKind.settingsRecordId: record]
@@ -43,6 +47,8 @@ struct SyncLocalRecords {
         switch kind {
         case .meal: applyMeals(remote)
         case .manualDose: applyManualDoses(remote)
+        case .food: applyPersonal(remote, to: foods)
+        case .contextNote: applyPersonal(remote, to: notes)
         default: applySettings(remote, of: kind)
         }
     }
@@ -56,13 +62,20 @@ struct SyncLocalRecords {
         switch kind {
         case .meal: Set(meals.deletedIds().map(\.uuidString))
         case .manualDose: Set(history.doseDeletions().filter(\.isManual).map(\.id))
+        case .food: Set(foods.deletedIds().map(\.uuidString))
+        case .contextNote: Set(notes.deletedIds().map(\.uuidString))
         default: []
         }
     }
 
-    func forgetDeletedMeals(_ ids: Set<String>) {
-        guard !ids.isEmpty else { return }
-        meals.setDeletedIds(meals.deletedIds().filter { !ids.contains($0.uuidString) })
+    func forgetDeleted(_ ids: [SyncKind: Set<String>]) {
+        func remaining(_ kind: SyncKind, of deleted: Set<UUID>) -> Set<UUID>? {
+            guard let passedOn = ids[kind], !passedOn.isEmpty else { return nil }
+            return deleted.filter { !passedOn.contains($0.uuidString) }
+        }
+        if let left = remaining(.meal, of: meals.deletedIds()) { meals.setDeletedIds(left) }
+        if let left = remaining(.food, of: foods.deletedIds()) { foods.setDeletedIds(left) }
+        if let left = remaining(.contextNote, of: notes.deletedIds()) { notes.setDeletedIds(left) }
     }
 
     func hasStoredSettings(of kind: SyncKind) -> Bool {
@@ -73,7 +86,8 @@ struct SyncLocalRecords {
         case .alerts: settings.hasStored(.alerts)
         case .therapyLearning: settings.hasStored(.therapyLearning)
         case .therapyProposal: settings.hasStored(.therapyProposal)
-        case .meal, .manualDose: true
+        case .foodForecast: settings.hasStored(.foodForecast)
+        case .meal, .manualDose, .food, .contextNote: true
         }
     }
 
@@ -90,18 +104,28 @@ struct SyncLocalRecords {
         case .alerts: record(settings.alerts, timestamp: nil)
         case .therapyLearning: record(settings.therapyLearning, timestamp: nil)
         case .therapyProposal: record(TherapyProposalRecord(proposal: settings.therapyProposal), timestamp: nil)
-        case .meal, .manualDose: nil
+        case .foodForecast: record(settings.foodForecast, timestamp: nil)
+        case .meal, .manualDose, .food, .contextNote: nil
         }
     }
 
     private func applyMeals(_ remote: [RemoteRecord]) -> [String: String?] {
         var byId = Dictionary(meals.load().map { ($0.id, $0) }) { $1 }
         var touched: [UUID: String] = [:]
+        var restored: [UUID: String] = [:]
         for record in remote {
             guard let id = UUID(uuidString: record.id) else { continue }
+            restored[id] = nil
             if let payload = record.payload {
                 guard let meal = try? payload.decode(Meal.self), meal.id == id else { continue }
-                byId[id] = meal
+                if meal.foods == nil, let local = byId[id], local.foods?.isEmpty == false {
+                    // Edited by an app version that does not know Foods. They are kept, and the fingerprint
+                    // of what arrived makes the next scan send the whole Meal back.
+                    byId[id] = meal.withFoods(of: local)
+                    restored[id] = self.record(meal, timestamp: nil)?.fingerprint
+                } else {
+                    byId[id] = meal
+                }
             } else {
                 byId[id] = nil
             }
@@ -110,6 +134,29 @@ struct SyncLocalRecords {
         guard !touched.isEmpty else { return [:] }
         meals.save(byId.values.sorted { $0.timestamp < $1.timestamp })
         let stored = Dictionary(meals.load().map { ($0.id, $0) }) { $1 }
+        return Dictionary(touched.map { id, remoteId in (remoteId, restored[id] ?? stored[id].flatMap { self.record($0, timestamp: nil)?.fingerprint }) }) { $1 }
+    }
+
+    private func personalRecords<Record>(_ store: RecordStore<Record>) -> [String: LocalRecord] {
+        Dictionary(store.load().compactMap { item in record(item, timestamp: item.createdAt).map { (item.id.uuidString, $0) } }) { $1 }
+    }
+
+    private func applyPersonal<Record>(_ remote: [RemoteRecord], to store: RecordStore<Record>) -> [String: String?] {
+        var byId = Dictionary(store.load().map { ($0.id, $0) }) { $1 }
+        var touched: [UUID: String] = [:]
+        for record in remote {
+            guard let id = UUID(uuidString: record.id) else { continue }
+            if let payload = record.payload {
+                guard let item = try? payload.decode(Record.self), item.id == id else { continue }
+                byId[id] = item
+            } else {
+                byId[id] = nil
+            }
+            touched[id] = record.id
+        }
+        guard !touched.isEmpty else { return [:] }
+        store.save(byId.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) })
+        let stored = Dictionary(store.load().map { ($0.id, $0) }) { $1 }
         return Dictionary(touched.map { id, remoteId in (remoteId, stored[id].flatMap { self.record($0, timestamp: nil)?.fingerprint }) }) { $1 }
     }
 
@@ -148,7 +195,8 @@ struct SyncLocalRecords {
             case .alerts: updated.alerts = try payload.decode(AlertSettings.self)
             case .therapyLearning: updated.therapyLearning = try payload.decode(TherapyLearning.self)
             case .therapyProposal: updated.therapyProposal = try payload.decode(TherapyProposalRecord.self).proposal
-            case .meal, .manualDose: return [:]
+            case .foodForecast: updated.foodForecast = try payload.decode(FoodForecastSettings.self)
+            case .meal, .manualDose, .food, .contextNote: return [:]
             }
         } catch {
             return [:]

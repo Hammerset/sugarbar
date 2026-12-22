@@ -19,15 +19,18 @@ public struct SyncAppliedChanges: Equatable, Sendable {
     public var history = false
     public var settings = false
     public var glooko = false
+    /// Foods or Context Notes.
+    public var personal = false
 
-    public init(meals: Set<UUID> = [], history: Bool = false, settings: Bool = false, glooko: Bool = false) {
+    public init(meals: Set<UUID> = [], history: Bool = false, settings: Bool = false, glooko: Bool = false, personal: Bool = false) {
         self.meals = meals
         self.history = history
         self.settings = settings
         self.glooko = glooko
+        self.personal = personal
     }
 
-    public var isEmpty: Bool { meals.isEmpty && !history && !settings && !glooko }
+    public var isEmpty: Bool { meals.isEmpty && !history && !settings && !glooko && !personal }
 }
 
 /// Local-first sync with a Sync Server. Local edits are found by comparing each record with what this
@@ -59,6 +62,8 @@ public final class SyncEngine {
         configuration: @escaping () -> SyncConfiguration?,
         stateStore: SyncStateStore,
         meals: MealStore,
+        foods: FoodStore,
+        notes: ContextNoteStore,
         history: HistoryStore,
         settings: SettingsStore,
         transport: HTTPTransport,
@@ -68,7 +73,7 @@ public final class SyncEngine {
     ) {
         self.configuration = configuration
         self.stateStore = stateStore
-        self.local = SyncLocalRecords(meals: meals, history: history, settings: settings)
+        self.local = SyncLocalRecords(meals: meals, foods: foods, notes: notes, history: history, settings: settings)
         self.history = history
         self.transport = transport
         self.now = now
@@ -132,12 +137,14 @@ public final class SyncEngine {
             // Downloading first lets a deletion from another device land before this one re-sends the month.
             try await downloadHistory(client)
             try await uploadGlookoDoses(client)
-            if state?.outbox.isEmpty == false { try await exchangeRecords(client) }
+            if state?.sendable.isEmpty == false { try await exchangeRecords(client) }
             state?.lastSync = now()
             state?.lastError = nil
             save()
         } catch {
             state?.lastError = error.sugarbarMessage
+            // A server put back to an older version refuses kinds it took before; it has to name them again.
+            if case SyncError.server(status: 400, _) = error { state?.serverKinds = nil }
             save()
             throw error
         }
@@ -168,23 +175,28 @@ public final class SyncEngine {
     private func scanAndSave() {
         let passedOn = scan()
         save()
-        local.forgetDeletedMeals(passedOn)
+        local.forgetDeleted(passedOn)
     }
 
     /// A record is deleted elsewhere only when the user deleted it here. One that is merely missing
     /// (a wiped, torn or unreadable store) is fetched again from the server, as is a settings section
-    /// that reads as defaults because nothing is stored for it. Returns the Meal deletions now queued.
-    private func scan() -> Set<String> {
-        guard var state else { return [] }
+    /// that reads as defaults because nothing is stored for it. Returns the deletions now queued.
+    private func scan() -> [SyncKind: Set<String>] {
+        guard var state else { return [:] }
         let stamp = SyncStamp(date: now())
         var stale: [SyncKind: [RemoteRecord]] = [:]
-        var passedOn: Set<String> = []
+        var passedOn: [SyncKind: Set<String>] = [:]
         var lostSomething = false
         let settingsWiped = state.settingsMarker != nil && local.settings.syncMarker() != state.settingsMarker
         for kind in SyncKind.allCases {
             let records = local.records(of: kind)
             var entries = state.index[kind] ?? [:]
             let isFirstScan = !state.scannedKinds.contains(kind)
+            if isFirstScan, state.hasPulledEverything {
+                // This version is the first here to know the kind: records of it that came by earlier were skipped.
+                lostSomething = true
+                state.hasPulledEverything = false
+            }
             for (id, record) in records {
                 if let entry = entries[id] {
                     if entry.deleted, !kind.isSettings {
@@ -226,7 +238,7 @@ public final class SyncEngine {
                     entries[id] = SyncIndexEntry(updatedAt: updatedAt, deleted: true, fingerprint: nil)
                     state.enqueue(SyncChange(kind: kind.rawValue, id: id, updatedAt: updatedAt, deleted: true, payload: nil))
                 }
-                if kind == .meal { passedOn = deletedHere }
+                passedOn[kind] = deletedHere
             }
             state.index[kind] = entries
             state.scannedKinds.insert(kind)
@@ -272,18 +284,19 @@ public final class SyncEngine {
             self.state?.outbox.removeAll { queued in
                 batch.contains { $0.kind == queued.kind && $0.id == queued.id && $0.updatedAt == queued.updatedAt }
             }
+            if let kinds = response.kinds { self.state?.serverKinds = Set(kinds) }
             applyRemote(response.changes)
             let current = self.state?.cursor ?? 0
             // A scan that found lost records while the request was out has already moved the cursor back.
             let startsOver = (response.reset == true && state.cursor > 0) || current < state.cursor
             self.state?.cursor = startsOver ? 0 : max(response.cursor, current)
             save()
-            guard startsOver || response.hasMore || !(self.state?.outbox.isEmpty ?? true) else { return }
+            guard startsOver || response.hasMore || !(self.state?.sendable.isEmpty ?? true) else { return }
         }
     }
 
     private func requestBatch(from state: SyncState) throws -> [SyncChange] {
-        var batch = Array(state.outbox.prefix(recordBatchSize))
+        var batch = Array(state.sendable.prefix(recordBatchSize))
         let encoder = JSONEncoder()
         while batch.count > 1,
               try encoder.encode(SyncRequest(deviceId: state.deviceId.uuidString, cursor: state.cursor, changes: batch)).count > SyncClient.maximumBodyBytes * 9 / 10 {
@@ -365,6 +378,7 @@ public final class SyncEngine {
             switch kind {
             case .meal: changes.meals = Set(fingerprints.keys.compactMap { UUID(uuidString: $0) })
             case .manualDose: changes.history = true
+            case .food, .contextNote: changes.personal = true
             default: changes.settings = true
             }
         }
@@ -574,6 +588,7 @@ extension SyncAppliedChanges {
         history = history || other.history
         settings = settings || other.settings
         glooko = glooko || other.glooko
+        personal = personal || other.personal
     }
 }
 #endif

@@ -42,11 +42,12 @@ func macroDetail(_ meal: Meal) -> String {
     if let estimate = meal.estimatedCarbsGrams, formatGrams(estimate) != formatGrams(meal.carbsGrams) {
         parts.append("Claude estimated \(formatGrams(estimate)) g carbs")
     }
-    if let macros = macroLine(fat: meal.fatGrams, protein: meal.proteinGrams, energy: meal.energyKcal, absorption: meal.absorption) {
+    if let macros = macroLine(fat: meal.fatGrams, protein: meal.proteinGrams, energy: meal.energyKcal, absorption: meal.absorption, fibre: meal.fibreGrams) {
         parts.append(macros)
     }
     if meal.carbAbsorption != .normal {
         parts.append("logged as \(meal.carbAbsorption.label.lowercased()) absorption")
     }
+    if let foods = meal.foods, !foods.isEmpty { parts.append("foods: " + mealFoodsLine(foods)) }
     return parts.isEmpty ? "" : " (" + parts.joined(separator: "; ") + ")"
 }

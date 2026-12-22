@@ -16,6 +16,9 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
     private var doses: [String: WireDose] = [:]
     private(set) var requests: [String] = []
     private(set) var postedReadings = 0
+    /// Kinds this server stores; one from before Foods refuses the rest and does not name any.
+    var isFromBeforeFoods = false
+    private static let kindsBeforeFoods = SyncKind.allCases.filter { !$0.needsServerSupport }.map(\.rawValue) + [GlookoBridgeInfo.settingsKind]
     /// Every request throws as if offline.
     var isOffline = false
     /// The next n requests are processed, then the response is lost.
@@ -95,6 +98,10 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
         switch (method, path) {
         case ("POST", "/v1/sync"):
             let request = try JSONDecoder().decode(SyncRequest.self, from: body)
+            if isFromBeforeFoods, let unknown = request.changes.first(where: { !Self.kindsBeforeFoods.contains($0.kind) }) {
+                return HTTPResponse(status: 400, body: Data(#"{"error":"unknown kind \#(unknown.kind)"}"#.utf8))
+            }
+            let kinds = isFromBeforeFoods ? nil : SyncKind.allCases.map(\.rawValue)
             let cursorIsAhead = request.cursor > seq
             for change in request.changes {
                 let key = "\(change.kind)/\(change.id)"
@@ -106,11 +113,11 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
                 records[key] = Stored(change: kept, seq: seq)
             }
             if cursorIsAhead {
-                return HTTPResponse(status: 200, body: try encoder.encode(SyncResponse(cursor: request.cursor, hasMore: false, changes: [], reset: true)))
+                return HTTPResponse(status: 200, body: try encoder.encode(SyncResponse(cursor: request.cursor, hasMore: false, changes: [], reset: true, kinds: kinds)))
             }
             let newer = records.values.filter { $0.seq > request.cursor }.sorted { $0.seq < $1.seq }
             let page = Array(newer.prefix(500))
-            let response = SyncResponse(cursor: page.last?.seq ?? request.cursor, hasMore: newer.count > page.count, changes: page.map(\.change))
+            let response = SyncResponse(cursor: page.last?.seq ?? request.cursor, hasMore: newer.count > page.count, changes: page.map(\.change), kinds: kinds)
             return HTTPResponse(status: 200, body: try encoder.encode(response))
         case ("POST", "/v1/readings"):
             let incoming = try JSONDecoder().decode(ReadingsBody.self, from: body).readings
@@ -156,6 +163,8 @@ final class TestClock: @unchecked Sendable {
 @MainActor
 final class SimulatedDevice {
     var meals: MealStore = InMemoryMealStore()
+    var foods = FoodStore()
+    var notes = ContextNoteStore()
     var history: HistoryStore = InMemoryHistoryStore()
     var settings: SettingsStore = InMemorySettingsStore()
     let stateStore = InMemorySyncStateStore()
@@ -179,6 +188,8 @@ final class SimulatedDevice {
             },
             stateStore: stateStore,
             meals: meals,
+            foods: foods,
+            notes: notes,
             history: history,
             settings: settings,
             transport: server,

@@ -445,6 +445,8 @@ import Testing
             configuration: { nil },
             stateStore: InMemorySyncStateStore(),
             meals: meals,
+            foods: FoodStore(),
+            notes: ContextNoteStore(),
             history: InMemoryHistoryStore(),
             settings: InMemorySettingsStore(),
             transport: server

@@ -26,6 +26,12 @@ open class GlucoseModel {
     public private(set) var isSignedIn: Bool
     public private(set) var availableConnections: [Connection] = []
     public private(set) var meals: [Meal]
+    public private(set) var foods: [Food]
+    public private(set) var contextNotes: [ContextNote]
+    /// How glucose went after each Food, from History; empty until worked out.
+    public private(set) var foodLearning: [UUID: FoodLearning] = [:]
+    @ObservationIgnored private var isLearningFoods = false
+    @ObservationIgnored private var foodsChangedWhileLearning = false
     public private(set) var forecast: Forecast?
     public private(set) var therapyEstimate: TherapyEstimate?
     public private(set) var forecastReview: ForecastReview?
@@ -43,6 +49,8 @@ open class GlucoseModel {
     private let credentialStore: CredentialStore
     private let settingsStore: SettingsStore
     private let mealStore: MealStore
+    private let foodStore: FoodStore
+    private let noteStore: ContextNoteStore
     private let historyStore: HistoryStore
     private let storageGate: StoreWriteGate
     private let graphSnapshotStore: GraphSnapshotStore
@@ -57,6 +65,8 @@ open class GlucoseModel {
         platform: Platform,
         settingsStore: SettingsStore,
         mealStore: MealStore,
+        foodStore: FoodStore,
+        noteStore: ContextNoteStore,
         historyStore: HistoryStore,
         storageGate: StoreWriteGate,
         alerter: GlucoseAlerter?,
@@ -71,6 +81,8 @@ open class GlucoseModel {
         self.credentialStore = credentialStore
         self.settingsStore = settingsStore
         self.mealStore = mealStore
+        self.foodStore = foodStore
+        self.noteStore = noteStore
         self.historyStore = historyStore
         self.storageGate = storageGate
         self.graphSnapshotStore = graphSnapshotStore
@@ -79,6 +91,8 @@ open class GlucoseModel {
         self.alerter = alerter
         self.settings = settingsStore.load()
         self.meals = mealStore.load()
+        self.foods = foodStore.load()
+        self.contextNotes = noteStore.load()
         self.isSignedIn = Self.credentials(in: credentialStore, service: "LIBRE") != nil
         self.needsEmptyStorageChoice = !storageGate.isOpen
         self.syncSettings = syncSettings
@@ -88,6 +102,8 @@ open class GlucoseModel {
             configuration: syncConfiguration,
             stateStore: syncStateStore,
             meals: mealStore,
+            foods: foodStore,
+            notes: noteStore,
             history: historyStore,
             settings: settingsStore,
             transport: URLSessionTransport()
@@ -130,6 +146,9 @@ open class GlucoseModel {
             forecast: forecast,
             forecastReview: forecastReview,
             settings: settings,
+            foods: foods,
+            foodLearning: foodLearning,
+            notes: contextNotes,
             suggestions: therapySuggestions,
             window: window,
             includesQuestion: includesQuestion
@@ -208,6 +227,76 @@ open class GlucoseModel {
         sync.localChangeHappened()
     }
 
+    /// The Food with `id` as saved; the caller has checked `validationError`.
+    public func saveFood(_ food: Food) {
+        foods = foodStore.upsert(food)
+        personalContextChanged()
+    }
+
+    /// Meals keep what they logged with it.
+    public func deleteFood(_ food: Food) {
+        foods = foodStore.delete(id: food.id)
+        personalContextChanged()
+    }
+
+    public func approveFoodAdjustment(_ adjustment: FoodAdjustment, for food: Food) {
+        setFoodAdjustment(adjustment, for: food)
+    }
+
+    public func removeFoodAdjustment(from food: Food) {
+        setFoodAdjustment(nil, for: food)
+    }
+
+    /// Applied to the Food as stored, so approving never undoes an edit made elsewhere meanwhile.
+    private func setFoodAdjustment(_ adjustment: FoodAdjustment?, for food: Food) {
+        guard var stored = foodStore.load().first(where: { $0.id == food.id }) else { return }
+        stored.adjustment = adjustment
+        saveFood(stored)
+    }
+
+    public func saveContextNote(_ note: ContextNote) {
+        contextNotes = noteStore.upsert(note)
+        personalContextChanged()
+    }
+
+    public func deleteContextNote(_ note: ContextNote) {
+        contextNotes = noteStore.delete(id: note.id)
+        personalContextChanged()
+    }
+
+    private func personalContextChanged() {
+        now = Date()
+        refreshForecast()
+        sync.localChangeHappened()
+        learnFromFoods()
+    }
+
+    /// What the approved adjustment, if any, would do to a Meal like this one.
+    public func foodEffect(on meal: Meal) -> FoodEffect? {
+        foodEffects([meal], foods: foods, settings: settings)[meal.id]
+    }
+
+    public func learnFromFoods() {
+        guard !isLearningFoods else {
+            foodsChangedWhileLearning = true
+            return
+        }
+        guard !foods.isEmpty else { return foodLearning = [:] }
+        isLearningFoods = true
+        let history = historyStore
+        let (foods, meals, notes, settings) = (foods, meals, contextNotes, settings)
+        Task {
+            foodLearning = await Task.detached(priority: .utility) {
+                learnFoods(foods, in: FoodResponseData(history: history, meals: meals, notes: notes, settings: settings, now: Date()))
+            }.value
+            isLearningFoods = false
+            if foodsChangedWhileLearning {
+                foodsChangedWhileLearning = false
+                learnFromFoods()
+            }
+        }
+    }
+
     /// The only way Settings are written. The change is applied to what is stored, not to the copy a view
     /// has been showing, so a save touches only the sections it sets and never undoes a synced one.
     public func updateSettings(_ change: (inout Settings) -> Void) {
@@ -247,6 +336,7 @@ open class GlucoseModel {
     }
 
     public func recomputeTherapyEstimate() {
+        learnFromFoods()
         guard !isEstimatingTherapy else {
             therapyChangedWhileEstimating = true
             return
@@ -416,6 +506,8 @@ open class GlucoseModel {
         if storageGate.isOpen {
             settings = settingsStore.load()
             meals = mealStore.load()
+            foods = foodStore.load()
+            contextNotes = noteStore.load()
         }
         if includingInsulin {
             for meal in mealPlansNowEaten(meals, now: now) { saveMeal(meal) }
@@ -464,17 +556,21 @@ open class GlucoseModel {
             meals: meals,
             sensorActivation: sensorActivation,
             settings: settings,
-            now: now
+            now: now,
+            foods: foods
         )
         recordForecast(forecast, history: historyStore, meals: meals, settings: settings, log: forecastLog, now: now)
     }
 
     private func applySyncedChanges(_ changes: SyncAppliedChanges) {
         meals = mealStore.load()
+        foods = foodStore.load()
+        contextNotes = noteStore.load()
         if changes.history { historyRevision += 1 }
         if changes.settings { settings = settingsStore.load() }
         refreshForecast()
         if !changes.meals.isEmpty || changes.settings { recomputeTherapyEstimate() } else { refreshTherapyEstimateIfDue() }
+        if changes.personal { learnFromFoods() }
         syncedChangesApplied(changes)
     }
 

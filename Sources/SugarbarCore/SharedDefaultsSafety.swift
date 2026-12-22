@@ -50,16 +50,20 @@ public final class StoreWriteGate: @unchecked Sendable {
     }
 }
 
-/// Settings and Meals over one defaults domain, with writes held back when it looks wiped.
+/// Settings, Meals, Foods and Context Notes over one defaults domain, with writes held back when it looks wiped.
 public struct GatedStorage: Sendable {
     public let settings: SettingsStore
     public let meals: MealStore
+    public let foods: FoodStore
+    public let notes: ContextNoteStore
     public let gate: StoreWriteGate
 
     public init(defaults: UserDefaults = .sugarbarShared, historyHasData: Bool) {
         let gate = StoreWriteGate(open: !sharedDefaultsLookWiped(defaults, historyHasData: historyHasData))
         self.settings = GatedSettingsStore(UserDefaultsSettingsStore(defaults: defaults), gate: gate)
         self.meals = GatedMealStore(UserDefaultsMealStore(defaults: defaults), gate: gate)
+        self.foods = FoodStore(defaults: defaults, gate: gate)
+        self.notes = ContextNoteStore(defaults: defaults, gate: gate)
         self.gate = gate
     }
 
