@@ -42,6 +42,7 @@ struct SyncReply: Decodable {
     let hasMore: Bool
     let changes: [Change]
     let reset: Bool?
+    let kinds: [String]?
 }
 
 struct ReadingsReply: Decodable {

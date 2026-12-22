@@ -32,6 +32,7 @@ func mealLabel(_ meal: Meal) -> String {
     let summary = meal.summary
         .components(separatedBy: .newlines)
         .joined(separator: " ")
+        .replacingOccurrences(of: "\"", with: "'")
         .trimmingCharacters(in: .whitespaces)
     guard !summary.isEmpty else { return "" }
     return " \"\(summary.count > 60 ? String(summary.prefix(57)) + "..." : summary)\""

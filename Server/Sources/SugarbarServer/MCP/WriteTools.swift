@@ -16,6 +16,15 @@ enum WriteTools {
         "fat_g": Schema.number("Fat in grams."),
         "protein_g": Schema.number("Protein in grams."),
         "kcal": Schema.number("Energy in kcal."),
+        "fibre_g": Schema.number("Fibre in grams, not part of carbs_g."),
+        "foods": Schema.array(
+            "The remembered foods it was made of (ids from search_foods), so glucose after it is remembered for them. Figures not given are filled in from the foods; an empty list takes the foods off a Meal.",
+            of: Schema.object([
+                "food_id": Schema.string("The food's id."),
+                "portions": Schema.number("How many portions. Give this or grams; one portion if neither."),
+                "grams": Schema.number("How many grams."),
+            ], required: ["food_id"])
+        ),
         "absorption": Schema.string("How fast the carbs absorb; each speed has its own time in Therapy Settings.", enum: CarbAbsorption.allCases.map(\.rawValue)),
         "note": Schema.string("What was eaten, shown with the Meal."),
         "state": Schema.string("eaten, or planned for later.", enum: ["eaten", "planned"]),
@@ -25,19 +34,22 @@ enum WriteTools {
         name: "log_meal",
         title: "Log a meal",
         description: """
-        Logs a Meal on every device (and in Glooko, if the bridge is on). Only for a meal the user asked to log. \
+        Logs a Meal on every device (and in Glooko, if the bridge is on). Only for a meal the user asked to log. Needs carbs_g, or foods whose carbs are known. \
         Refuses one with the same carbs within 10 minutes of an existing Meal unless allow_duplicate is true.
         """,
         properties: MCPTools.timeZoneProperty.merging(mealProperties) { $1 }.merging([
             "allow_duplicate": Schema.boolean("Log even if a Meal with the same carbs is within 10 minutes."),
         ]) { $1 },
-        required: ["carbs_g"],
+        required: [],
         readOnly: false
     ) { tool, arguments in
         let (clock, _) = try await MCPTools.context(tool, arguments)
         let time = try arguments.date("time", in: clock) ?? tool.now
-        let fields = try MealFields(arguments)
-        guard let carbs = fields.carbs else { throw ToolError("carbs_g is required") }
+        var fields = try MealFields(arguments)
+        try await fields.addFoods(arguments, tool: tool)
+        guard let carbs = fields.carbs else {
+            throw ToolError(fields.foods?.isEmpty == false ? "carbs_g is required: the carbs of these foods are not all known" : "carbs_g is required")
+        }
         let state = fields.state ?? .eaten
         try checkMealTime(time, state: state, now: tool.now)
         if try arguments.bool("allow_duplicate") != true {
@@ -54,7 +66,9 @@ enum WriteTools {
             proteinGrams: fields.protein,
             energyKcal: fields.kcal,
             carbAbsorption: fields.absorption ?? .normal,
-            state: state
+            state: state,
+            fibreGrams: fields.fibre,
+            foods: fields.foods
         )
         try await store(tool, kind: AccountData.mealKind, id: meal.id.uuidString, payload: meal)
         return "Logged: " + MCPTools.mealLine(meal, clock: clock, glooko: nil)
@@ -72,7 +86,8 @@ enum WriteTools {
     ) { tool, arguments in
         let (clock, _) = try await MCPTools.context(tool, arguments)
         let old = try await existingMeal(tool, arguments)
-        let fields = try MealFields(arguments)
+        var fields = try MealFields(arguments)
+        try await fields.addFoods(arguments, tool: tool, keepingNote: true)
         let time = try arguments.date("time", in: clock) ?? old.timestamp
         let state = fields.state ?? old.state
         if time != old.timestamp || state != old.state { try checkMealTime(time, state: state, now: tool.now) }
@@ -88,7 +103,9 @@ enum WriteTools {
             absorption: old.absorption,
             carbAbsorption: fields.absorption ?? old.carbAbsorption,
             state: state,
-            plan: old.plan
+            plan: old.plan,
+            fibreGrams: fields.fibre ?? old.fibreGrams,
+            foods: fields.foods ?? old.foods
         )
         guard meal != old else { return "Nothing to change: " + MCPTools.mealLine(old, clock: clock, glooko: nil) }
         try await store(tool, kind: AccountData.mealKind, id: meal.id.uuidString, payload: meal)
@@ -207,7 +224,8 @@ enum WriteTools {
     }
 
     struct MealFields {
-        var carbs, fat, protein, kcal: Double?
+        var carbs, fat, protein, kcal, fibre: Double?
+        var foods: [MealFood]?
         var absorption: CarbAbsorption?
         var note: String?
         var state: MealState?
@@ -217,13 +235,42 @@ enum WriteTools {
             fat = try arguments.number("fat_g")
             protein = try arguments.number("protein_g")
             kcal = try arguments.number("kcal")
-            for (name, value) in [("carbs_g", carbs), ("fat_g", fat), ("protein_g", protein)] {
+            fibre = try arguments.number("fibre_g")
+            for (name, value) in [("carbs_g", carbs), ("fat_g", fat), ("protein_g", protein), ("fibre_g", fibre)] {
                 if let value, !(0...1000).contains(value) { throw ToolError("\(name) must be between 0 and 1000") }
             }
             if let kcal, !(0...10000).contains(kcal) { throw ToolError("kcal must be between 0 and 10000") }
             absorption = try arguments.choice("absorption", CarbAbsorption.allCases.map(\.rawValue)).flatMap(CarbAbsorption.init(rawValue:))
             note = try arguments.string("note")?.trimmingCharacters(in: .whitespacesAndNewlines)
             state = try arguments.choice("state", ["eaten", "planned"]).flatMap(MealState.init(rawValue:))
+        }
+
+        /// Reads `foods` and fills in what the caller left out. A figure one of them lacks stays unknown.
+        mutating func addFoods(_ arguments: ToolArguments, tool: ToolContext, keepingNote: Bool = false) async throws {
+            guard let items = try arguments.objects("foods") else { return }
+            guard items.count <= 30 else { throw ToolError("foods can hold at most 30 foods") }
+            let known = items.isEmpty ? [] : try await tool.data.foods()
+            var main: (food: Food, carbs: Double)?
+            foods = try items.map { item in
+                guard let id = try item.uuid("food_id") else { throw ToolError("each food needs a food_id from search_foods") }
+                guard let food = known.first(where: { $0.id == id }) else { throw ToolError("No food with id \(id.uuidString).") }
+                let (portions, grams) = (try item.number("portions"), try item.number("grams"))
+                if portions != nil, grams != nil { throw ToolError("give portions or grams for a food, not both") }
+                let amount = grams.map { FoodAmount($0, .gram) } ?? portions.map { FoodAmount($0, .portion) } ?? food.usualAmount
+                guard amount.value > 0, amount.value <= (amount.unit == .gram ? 5000 : 50) else { throw ToolError("the amount of a food must be more than 0 and at most 50 portions or 5000 g") }
+                let logged = food.logged(amount)
+                if (logged.nutrients.carbsGrams ?? 0) >= (main?.carbs ?? 0) { main = (food, logged.nutrients.carbsGrams ?? 0) }
+                return logged
+            }
+            guard let foods, let main else { return }
+            let total = Nutrients.total(foods.map(\.nutrients))
+            carbs = carbs ?? total.carbsGrams
+            fat = fat ?? total.fatGrams
+            protein = protein ?? total.proteinGrams
+            kcal = kcal ?? total.energyKcal
+            fibre = fibre ?? total.fibreGrams
+            absorption = absorption ?? main.food.carbAbsorption
+            if note == nil, !keepingNote { note = foods.map(\.name).joined(separator: ", ") }
         }
     }
 

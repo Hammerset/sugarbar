@@ -191,7 +191,7 @@ private func remade(_ meal: Meal, carbs: Double? = nil, foods: [MealFood]? = nil
     private func food(carbFactor: Double = 1.2, timeFactor: Double = 1) -> Food {
         var food = Food(name: "Porridge", nutrients: Nutrients(carbsGrams: 45))
         food.adjustment = FoodAdjustment(
-            carbFactor: carbFactor, timeFactor: timeFactor, absorption: .normal, basis: FoodAdjustmentBasis(therapy, absorption: .normal)!, occasions: 8,
+            carbFactor: carbFactor, timeFactor: timeFactor, absorption: .normal, basis: FoodAdjustmentBasis(therapy, absorption: .normal, food: food)!, occasions: 8,
             backtest: FoodBacktest(occasions: 5, errorWithout: 2, errorWith: 1, improved: 5, missedLowsWithout: 0, missedLowsWith: 0), learnedAt: now
         )
         return food
@@ -258,6 +258,10 @@ private func remade(_ meal: Meal, carbs: Double? = nil, foods: [MealFood]? = nil
         let meal = Meal(timestamp: now, carbsGrams: 45, summary: "", carbAbsorption: .slow, foods: [food().logged(FoodAmount(1, .portion))])
         #expect(food().effect(on: meal, settings: settings) == nil)
         #expect(try run(food(), carbs: 80).foodEffects.isEmpty)
+        var corrected = food()
+        corrected.nutrients.carbsGrams = 60
+        #expect(corrected.adjustmentPause(settings) == .figuresChanged)
+        #expect(try run(corrected, carbs: 60).foodEffects.isEmpty)
     }
 
     @Test func theSnapshotShowsTheFoodAndTheAdjustment() throws {

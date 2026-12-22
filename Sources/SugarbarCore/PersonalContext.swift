@@ -38,6 +38,12 @@ public func foodAdjustmentLine(_ food: Food, learning: FoodLearning?, settings: 
     return learning?.proposal.map { "NOT approved, so not used: \($0.effect), \($0.evidence)." }
 }
 
+/// The approved Food Adjustments behind `forecast`, and what they leave alone; nil without any.
+public func foodEffectsLine(_ forecast: Forecast) -> String? {
+    guard !forecast.foodEffects.isEmpty else { return nil }
+    return "Approved food adjustments counted in this Forecast: \(forecast.foodEffects.map(\.quoted).joined(separator: "; ")). Predicted lows use the lower of the Forecast with and without them; Carbs on Board and the dose calculation leave them out."
+}
+
 /// "\"Oat porridge\" 1.5 portions, \"Banana\" 120 g".
 public func mealFoodsLine(_ foods: [MealFood]) -> String {
     foods.map { "\(quotedText($0.name, limit: Food.maximumNameLength)) \($0.amount.label)" }.joined(separator: ", ")

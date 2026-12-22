@@ -57,21 +57,26 @@ func foodEffectText(carbFactor: Double, timeFactor: Double) -> String {
     return parts.isEmpty ? "acts as logged" : parts.joined(separator: " and ")
 }
 
-/// The Therapy Settings an adjustment is relative to.
+/// The Therapy Settings and the Food's own carb figure an adjustment is relative to.
 public struct FoodAdjustmentBasis: Codable, Equatable, Sendable {
     public let insulinSensitivity: Double
     public let carbRatio: Double
     public let insulinPeak: TimeInterval
     public let insulinDuration: TimeInterval
     public let absorptionTime: TimeInterval
+    /// The Food's carbs per portion or 100 g; nil when they were unknown.
+    public let foodCarbs: Double?
+    public let foodBasis: FoodBasis
 
-    public init?(_ therapy: TherapySettings, absorption: CarbAbsorption) {
+    public init?(_ therapy: TherapySettings, absorption: CarbAbsorption, food: Food) {
         guard therapy.isValid, let sensitivity = therapy.insulinSensitivity, let ratio = therapy.carbRatio else { return nil }
         insulinSensitivity = sensitivity
         carbRatio = ratio
         insulinPeak = therapy.insulinPeak
         insulinDuration = therapy.insulinDuration
         absorptionTime = therapy.absorptionTime(absorption)
+        foodCarbs = food.nutrients.carbsGrams
+        foodBasis = food.basis
     }
 }
 
@@ -129,12 +134,13 @@ public struct FoodEffect: Equatable, Sendable {
 }
 
 public enum FoodAdjustmentPause: Equatable, Sendable {
-    case turnedOff, settingsChanged
+    case turnedOff, settingsChanged, figuresChanged
 
     public var message: String {
         switch self {
         case .turnedOff: "Not used: food responses are turned off for the Forecast."
         case .settingsChanged: "Not used: your Therapy Settings changed since it was learned."
+        case .figuresChanged: "Not used: this food's carb figure changed since it was learned."
         }
     }
 }
@@ -143,8 +149,9 @@ public extension Food {
     /// Why the approved adjustment does nothing right now; nil when it applies (or there is none).
     func adjustmentPause(_ settings: Settings) -> FoodAdjustmentPause? {
         guard let adjustment else { return nil }
-        if !settings.foodForecast.isEnabled { return .turnedOff }
-        return FoodAdjustmentBasis(settings.therapy, absorption: adjustment.absorption) == adjustment.basis ? nil : .settingsChanged
+        if adjustment.basis.foodCarbs != nutrients.carbsGrams || adjustment.basis.foodBasis != basis { return .figuresChanged }
+        if FoodAdjustmentBasis(settings.therapy, absorption: adjustment.absorption, food: self) != adjustment.basis { return .settingsChanged }
+        return settings.foodForecast.isEnabled ? nil : .turnedOff
     }
 
     /// The approved adjustment for a Meal logged with this Food as it is now and the absorption it was learned with.
@@ -232,7 +239,7 @@ private func foodVerdict(_ occasions: [FoodOccasion], food: Food, data: FoodResp
     let clean = occasions.filter { $0.isClean && !$0.samples.isEmpty }
     let speeds = Dictionary(grouping: clean) { $0.meal.carbAbsorption }
     let speed = CarbAbsorption.allCases.max { (speeds[$0]?.count ?? 0) < (speeds[$1]?.count ?? 0) } ?? .normal
-    guard let basis = FoodAdjustmentBasis(data.settings.therapy, absorption: speed) else { return .needsTherapySettings }
+    guard let basis = FoodAdjustmentBasis(data.settings.therapy, absorption: speed, food: food) else { return .needsTherapySettings }
     let used = (speeds[speed] ?? []).sorted { $0.meal.timestamp < $1.meal.timestamp }
     let days = Set(used.map { dayKey($0.meal.timestamp, calendar: data.calendar) }).count
     guard used.count >= options.minimumOccasions, days >= options.minimumDays else {

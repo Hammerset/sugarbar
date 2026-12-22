@@ -366,9 +366,7 @@ private struct SnapshotBuilder {
         if let high = forecast.highCrossing { outlook.append("predicted above \(mmol(thresholds.high)) at \(format(high, "HH:mm"))") }
         if forecast.isUncertain { outlook.append("the CGM trend and the insulin-and-carbs model disagree, so it is less certain than usual") }
         if !outlook.isEmpty { lines.append("Forecast " + outlook.joined(separator: "; ") + ".") }
-        if !forecast.foodEffects.isEmpty {
-            lines.append("Approved food adjustments counted in this Forecast: \(forecast.foodEffects.map(\.quoted).joined(separator: "; ")). Predicted lows use the lower of the Forecast with and without them; Carbs on Board and the dose calculation leave them out.")
-        }
+        if let foods = foodEffectsLine(forecast) { lines.append(foods) }
         lines.append("The Forecast is the app's Loop-style model from Bolus Doses, logged Meals and the recent trend; basal is assumed to hold glucose flat.")
         if let card = forecastReview?.trackRecord, let accuracy = forecastAccuracyText(card) {
             lines.append("Forecast accuracy, last \(trackRecordDays) days (mean absolute error, bias = predicted minus actual): \(accuracy).")

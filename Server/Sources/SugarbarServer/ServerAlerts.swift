@@ -164,7 +164,7 @@ actor ServerAlerts: Service {
         let span = now.addingTimeInterval(-Self.historySpan)...now.addingTimeInterval(60)
         let history = try await data.history(in: span, glooko: try await data.glooko())
         let meals = try await data.meals(in: span.lowerBound...now.addingTimeInterval(4 * 3600))
-        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: row.sensorActivation, settings: settings, now: now)
+        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: row.sensorActivation, settings: settings, now: now, foods: settings.foodForecast.isEnabled ? try await data.foods() : [])
         let decision = alertDecision(
             latest: history.readings(in: span).last,
             sensorActivation: row.sensorActivation,

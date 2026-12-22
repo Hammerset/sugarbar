@@ -31,6 +31,8 @@ struct SyncResponse: ResponseEncodable {
     let hasMore: Bool
     let changes: [SyncChange]
     var reset: Bool?
+    /// So an app knows which newer kinds it can send here.
+    var kinds: [String] = Sync.kinds.sorted()
 }
 
 enum Sync {
@@ -40,6 +42,7 @@ enum Sync {
     /// The kinds the apps write; `glookoStatus` and `glookoBridge` are the server's own.
     static let kinds: Set<String> = [
         "meal", "manualDose", "thresholds", "therapy", "dosing", "alerts", "therapyLearning", "therapyProposal", "historyUpload", "glookoSettings",
+        "food", "contextNote", "foodForecast",
     ]
 
     static func handle(request: Request, context: AppContext, db: PostgresClient) async throws -> SyncResponse {

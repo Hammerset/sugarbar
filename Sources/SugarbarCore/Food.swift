@@ -217,7 +217,10 @@ public struct MealFood: Codable, Equatable, Sendable {
 }
 
 private func searchKey(_ text: String) -> String {
+    // Folding leaves ø and æ alone: they are letters, not accents.
     text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        .replacingOccurrences(of: "ø", with: "o")
+        .replacingOccurrences(of: "æ", with: "ae")
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 

@@ -42,6 +42,7 @@ import Testing
         let foods = [Food(name: "Crème brûlée"), Food(name: "Havregrøt", aliases: ["Oat porridge"]), Food(name: "Oat milk")]
         #expect(searchFoods(foods, query: "creme").map(\.name) == ["Crème brûlée"])
         #expect(searchFoods(foods, query: "porridge oat").map(\.name) == ["Havregrøt"])
+        #expect(searchFoods(foods, query: "havregrot").map(\.name) == ["Havregrøt"])
         #expect(searchFoods(foods, query: "oat").count == 2)
         #expect(searchFoods(foods, query: "").count == 3)
         #expect(existingFood(named: "oat PORRIDGE", in: foods)?.name == "Havregrøt")
