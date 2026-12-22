@@ -14,7 +14,9 @@ Both apps can also log **meals** by hand: carbs, optionally fat and protein, a d
 
 **Plan Meal** (both apps): before eating, enter the meal's carbs and get a **Suggested Dose**. The app computes the dose and shows every part: carbs ÷ carb ratio, plus (current glucose − target) ÷ insulin sensitivity, minus insulin on board, never below zero, capped at your maximum single dose and rounded down to the pen step. There is no suggestion without therapy settings, from a stale Reading, during sensor warm-up or at LO/HI, and when glucose is low the app says to treat the low first. You change any number, optionally split the dose, then **Log dose** (prefilled; for a split, the first part now and the rest shown as a reminder on the plan) or **Save as Plan**. At the table, **Eating Now** on the plan turns it into the eaten meal, where you log what was actually eaten. Target glucose, pen step (1 or 0.5 u) and maximum single dose are under **Dose Settings** (iPhone) and **Settings → Dose Suggestion** (Mac).
 
-**Copy for Claude** (both apps): copies a text snapshot of the range shown on the chart, ready to paste into a Claude chat (claude.ai or the Claude app) and ask for help estimating a dose. See [Copy for Claude](#copy-for-claude). The apps make no LLM calls themselves; analysis with Claude goes through the sync server's MCP endpoint, used from Claude Desktop or Claude Code (see [Server/README.md](Server/README.md)).
+**Copy for Claude** (both apps): copies a text snapshot of the range shown on the chart, ready to paste into a Claude chat (claude.ai or the Claude app) and ask for help estimating a dose. See [Copy for Claude](#copy-for-claude). With [Sync](#sync) on, Claude Desktop or Claude Code can also read your data through the sync server's MCP endpoint (see [Server/README.md](Server/README.md)).
+
+**Ask Claude to Review Forecast** (both apps, only with a sync server that has an Anthropic API key): on your tap, sends the next hours' relevant data to Claude, which may suggest a different absorption speed for a meal or a weaker or stronger insulin effect. The app draws the result as a second curve beside the default one, with the reasons. See [Claude review](#claude-review).
 
 Optionally, both apps **sync** Meals, Doses, Readings and settings through a small server you host yourself, so what you log on the phone shows on the Mac and the other way round. Off unless you set it up; each device keeps working offline. See [Sync](#sync).
 
@@ -149,6 +151,16 @@ The apps re-estimate in the background at most every 6 hours (and on **Estimate 
 ## Food responses
 
 `SugarbarCore/FoodResponse.swift` finds every eaten Meal with a food in the last 180 days and what glucose did after it, each time from History; nothing of it is stored. It is shown with the food, beside the Suggested Dose and to Claude, and changes neither the Forecast nor the Suggested Dose.
+
+## Claude review
+
+The Forecast is always the app's own calculation from Therapy Settings. A Claude review is a second opinion on its inputs, asked for by hand (`SugarbarCore/ClaudeReview.swift`):
+
+- **What is sent**, through the sync server to Anthropic, each time you ask: the last 3 hours of Readings (one per 10 minutes), Boluses still acting and Basal from the last 36 hours, Meals still acting or planned within 3 hours with their foods, Therapy Settings and Reference Range, the default Forecast, and the notes and food responses that matter now. No name, account or record id. The app explains this the first time.
+- **What Claude can change**: a Meal's absorption speed, and how strongly insulin acts (70–130% of the setting), each with a reason and what it rests on. The server and the app both drop anything else. Claude never supplies glucose values; the Forecast code computes the curve. "No change" is a normal answer.
+- **What it does not touch**: Alerts, Early Warnings, the widget, the Suggested Dose, Meals and Therapy Settings. When only one of the curves goes low, the app says which.
+- **When it goes away**: after 30 minutes, or as soon as a Dose, a Meal, Therapy Settings or the Reference Range changes. Without a fresh Reading, during warm-up, or when Claude fails, there is no review and the app says why.
+- **Whether it helps**: each device keeps both curves of every review that changed something for a year and shows how far off each was an hour ahead.
 
 An occasion is listed but left out of the summary when another food or Meal shares it, another Bolus is near, no Bolus is logged, Readings have a gap or go off scale, glucose was moving before, a note or Excluded Day covers it, the Meal's figures differ from the food's, or it is under 12 hours old. A low ends the occasion there, since it is usually treated with carbs.
 

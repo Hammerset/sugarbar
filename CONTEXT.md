@@ -101,7 +101,7 @@ Shown inside Dose entry, before saving a Bolus, when Insulin on Board at the Dos
 _Avoid_: stacking alert (it is not an **Alert**), IOB warning.
 
 **Estimate**:
-A carb figure Claude proposed for a Meal in earlier app versions, before the user reviewed it. Still stored on those Meals; the apps no longer call Claude, and AI analysis goes through the **Sync Server**'s MCP endpoint instead.
+A carb figure Claude proposed for a Meal in earlier app versions, before the user reviewed it. Still stored on those Meals; the apps no longer ask Claude for carbs. What they can ask for is a **Claude Review**.
 _Avoid_: result, answer, prediction.
 
 **History**:
@@ -143,6 +143,10 @@ _Avoid_: history (that is History), audit trail.
 **Forecast**:
 Where glucose is predicted to head, in 5-minute points from the latest Reading until every Dose and Meal has finished acting (at least 3 hours): the summed effect of Bolus insulin, Meal carbs (each at its own Carb Absorption speed; a **Meal Plan** counts from its planned time, also one due within the next 3 hours) and recent momentum (the part of the CGM trend that insulin and carbs do not explain, at full weight at first and gone after 30 minutes). A **retrospective correction** slows the remaining carbs when glucose fell faster over the last 30 minutes than predicted, and speeds them up when it rose faster, easing back over an hour. Every point has an uncertainty range that widens with time and when trend and model disagree; past a set margin the Forecast is **uncertain** and says so. Carries the eventual (settled) value and the first predicted crossing of the low and high thresholds, and next to them the same curve without Meal Plans still ahead, which is what the low **Early Warnings** read. Its Carbs on Board are only carbs already counted as eaten. What is remembered about a Meal's **Foods** never changes it. Says where glucose is heading; how much insulin to take is the separate **Suggested Dose**. The graph draws the first 3 hours dashed past the latest Reading on the 4h, 12h and 24h Ranges.
 _Avoid_: prediction (fine in prose, not as a type), projection.
+
+**Claude Review**:
+A second opinion on the **Forecast** that the user asks for with a button. Claude gets what matters for the next hours through the **Sync Server** and may change two inputs, a Meal's Carb Absorption speed and how strongly insulin acts (70–130% of the setting), each with a reason and evidence, or none. The app's own Forecast calculation then draws the reviewed curve beside the default. Temporary: gone after 30 minutes or when a Dose, Meal, Therapy Settings or the Reference Range changes. Off unless the Sync Server has an Anthropic key.
+_Avoid_: AI forecast, prediction (Claude gives no glucose values), Forecast Review (that is the **Track Record**), Suggestion.
 
 **Forecast Log**:
 Each device's own record of the Forecasts it made: what each predicted up to 2 hours ahead and what it knew (Insulin and Carbs on Board, trend, Meals and Boluses still acting, the settings used). One per 5 minutes, kept about 90 days, never synced.
@@ -229,6 +233,7 @@ _Avoid_: initial import, onboarding.
 - A **Stacking Warning** counts the same reconciled Doses with the same insulin curve, and the same eaten Meals with their absorption times, as the **Forecast**, so its Insulin on Board and Carbs on Board match; it leaves out the Forecast's slow-down of carbs fitted to recent Readings and its momentum; unlike the Forecast it needs no Reading, and without insulin sensitivity it shows Insulin on Board and the previous Bolus only.
 - A **Suggested Dose** needs complete **Therapy Settings**, a fresh in-range **Reading** above the low threshold, and the current **Insulin on Board**.
 - A **Forecast** needs complete **Therapy Settings** and a fresh **Reading**; there is none from a Stale Reading, a LO/HI Reading, or during a **Sensor State**.
+- A **Claude Review** never changes the default **Forecast**, **Alerts**, the widget, the **Suggested Dose**, Meals or **Therapy Settings**. Each device logs both curves to compare them with what glucose did; that log is not synced.
 - A **Forecast** counts only **Bolus** Doses; **Basal** is assumed to cover background needs. A Pen Dose not yet synced to Glooko is missing from it unless it was entered as a **Manual Dose**, so a Forecast right after an unsynced, unentered Bolus reads too high.
 - Only eaten Meals with user-confirmed carbs count toward a **Meal Episode**.
 - A carb ratio is only learned given a sensitivity (the learned one when it has enough evidence, else the working one): one Meal Episode cannot separate the two.

@@ -49,6 +49,8 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 | `APNS_TOPIC` | `com.sugarbar.Sugarbar` | The iPhone app's bundle id. |
 | `APNS_HOST` | per token | Sends every push to this host. Set `api.sandbox.push.apple.com` for a sandbox-only key; unset, each token goes to the sandbox or production host by the environment its app registered. |
 | `APNS_CRITICAL_ALERTS` | unset | `1` sends urgent lows as Critical Alerts. Only once Apple has granted the app that entitlement; until then they go out time-sensitive. |
+| `ANTHROPIC_API_KEY` | unset | Lets the apps ask Claude to [review a Forecast](#claude-reviews). Without it the apps do not show the button and nothing goes to Anthropic. |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Only for pointing reviews at a stand-in in tests. |
 | `GLOOKO_SIGN_IN_URL` | `https://my.glooko.com/users/sign_in?locale=en-GB` | Only for pointing the bridge at a fake Glooko in tests. |
 
 Migrations run at startup (table `schema_migrations`), so a new version upgrades the schema by itself.
@@ -124,6 +126,28 @@ iOS gives an app no reliable time in the background, so overnight lows would be 
 | `DELETE /v1/push/devices/<token>` | `{"removed": n}` |
 | `GET /v1/push/status` | The `serverAlerts/status` payload, `{"status": {...} | null}`, without a sync. |
 | `POST /v1/push/test` | Pushes a test alert to every device of the account: `{"results": [{"device", "result"}]}`; `503` without APNs configured. |
+
+## Claude reviews
+
+Optional. With `ANTHROPIC_API_KEY` set, the apps show **Ask Claude to Review Forecast**; what it does is in the [app README](../README.md#claude-review). **Each review sends health data to Anthropic**: recent glucose, insulin and meals, therapy settings, and the foods and notes that matter for the next hours, without name, account or record ids. The server keeps none of it and logs only the status, stop reason and token counts.
+
+| Endpoint | |
+|---|---|
+| `GET /v1/forecast/review` | `{"available": true \| false}` |
+| `POST /v1/forecast/review` | `{"context": "…", "meals": [{"label": "M1", "speed": "normal"}]}` → `{"summary", "insulinEffect", "meals", "model"}`. `503` without a key or when Claude is busy, `502` when Anthropic refuses the key or the answer is unusable, `504` after 90 seconds, `429` after 20 in an hour per account. |
+
+It uses Claude Sonnet 5.6 (`claude-sonnet-5-6`, $2 per million input tokens and $10 per million output in December 2026), so expect a few cents or less per review. If Claude's safety checks decline a request, Anthropic may answer with another Sonnet (`fallbacks`); the answer names the model.
+
+To turn it on, create a key in the [Claude Console](https://platform.claude.com) and give it a spending limit there. Locally, put it in the server's environment. On Cloud Run, keep it in Secret Manager (the first command reads the key from the terminal, so it stays out of the shell history):
+
+```sh
+read -rs KEY && printf %s "$KEY" | gcloud secrets create sugarbar-anthropic-key --data-file=-; unset KEY
+gcloud secrets add-iam-policy-binding sugarbar-anthropic-key --role roles/secretmanager.secretAccessor \
+  --member serviceAccount:sugarbar-run@sugarbar-hammerset.iam.gserviceaccount.com
+gcloud run services update sugarbar-server --region europe-north1 --update-secrets ANTHROPIC_API_KEY=sugarbar-anthropic-key:1
+```
+
+Then add it to the full deploy command under [Deploy](#deploy) too, or the next deploy with all flags drops it. To turn it off, `--remove-secrets ANTHROPIC_API_KEY`.
 
 ## Claude (MCP)
 
