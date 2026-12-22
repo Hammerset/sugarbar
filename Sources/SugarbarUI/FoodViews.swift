@@ -12,15 +12,6 @@ public struct FoodsView: View {
     public var body: some View {
         List {
             Section {
-                Toggle("Use approved foods in the Forecast", isOn: Binding(
-                    get: { model.settings.foodForecast.isEnabled },
-                    set: { enabled in model.updateSettings { $0.foodForecast.isEnabled = enabled } }
-                ))
-            } footer: {
-                Text("Off until you turn it on, and then only for foods whose adjustment you approved. It changes a food's carbs in the Forecast by at most 25%, and how long they take by at most 40%. Low warnings still come if the plain Forecast predicts a low, and the Suggested Dose never uses it.")
-                    .foregroundStyle(.secondary)
-            }
-            Section {
                 TextField("Search foods", text: $query)
                 let found = searchFoods(model.foods, query: query)
                 ForEach(found) { food in
@@ -51,12 +42,7 @@ struct FoodRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(food.name)
-                if food.adjustment == nil, learning?.proposal != nil {
-                    Image(systemName: "lightbulb").foregroundStyle(.orange).accessibilityLabel("Adjustment to review")
-                }
-            }
+            Text(food.name)
             Text(food.nutrients.line.map { "\($0), \(food.basisLabel)" } ?? "No figures yet")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -100,7 +86,7 @@ struct FoodDetailView: View {
             } header: {
                 Text(food.basisLabel.prefix(1).uppercased() + food.basisLabel.dropFirst())
             }
-            forecastSection(food, learning: learning)
+            responseSection(learning)
             occasionsSection(learning)
             Section {
                 Button("Delete Food", role: .destructive) { confirmsDelete = true }
@@ -114,42 +100,21 @@ struct FoodDetailView: View {
                 dismiss()
             }
         } message: {
-            Text("Meals logged with it keep their figures. An approved adjustment goes with it.")
+            Text("Meals logged with it keep their figures.")
         }
     }
 
-    private func forecastSection(_ food: Food, learning: FoodLearning?) -> some View {
+    private func responseSection(_ learning: FoodLearning?) -> some View {
         Section {
             if let learning {
                 Text(learning.summary.line)
             } else {
                 Text("Looking through your History…").foregroundStyle(.secondary)
             }
-            if let adjustment = food.adjustment {
-                Label("In the Forecast it \(adjustment.effect).", systemImage: "checkmark.seal")
-                Text("Approved \(adjustment.evidence).").font(.footnote).foregroundStyle(.secondary)
-                if let pause = food.adjustmentPause(model.settings) {
-                    Text(pause.message).font(.footnote).foregroundStyle(.orange)
-                }
-                if let learning, learning.proposal == nil {
-                    Text("Your History no longer backs this up: \(learning.verdict.message)").font(.footnote).foregroundStyle(.orange)
-                }
-                Button("Remove Adjustment", role: .destructive) { model.removeFoodAdjustment(from: food) }
-            } else if let proposal = learning?.proposal {
-                Label("This food \(proposal.effect).", systemImage: "lightbulb")
-                Text("Learned \(proposal.evidence).").font(.footnote).foregroundStyle(.secondary)
-                Button("Approve for the Forecast") { model.approveFoodAdjustment(proposal, for: food) }
-                    .buttonStyle(.borderedProminent)
-                if !model.settings.foodForecast.isEnabled {
-                    Text("It is used once food responses are also turned on under Foods.").font(.footnote).foregroundStyle(.secondary)
-                }
-            } else if let learning {
-                Text(learning.verdict.message).font(.footnote).foregroundStyle(.secondary)
-            }
         } header: {
             Text("How Glucose Responds")
         } footer: {
-            Text("The Suggested Dose does not use this.").foregroundStyle(.secondary)
+            Text("For you and Claude to weigh. The Forecast and the Suggested Dose do not use it.").foregroundStyle(.secondary)
         }
     }
 
@@ -225,7 +190,9 @@ struct FoodEditor: View {
                 } header: {
                     Text("Nutrition")
                 } footer: {
-                    Text("Carbs without fibre, as on European labels. Leave empty what you don't know.").foregroundStyle(.secondary)
+                    Text(food.basis == .per100g
+                        ? "As on the label, carbs without fibre. Weigh the food the way the label means it, dry or cooked, and say which in the name. Leave empty what you don't know."
+                        : "For when you don't know the weight, such as a restaurant dish. Leave empty what you don't know.").foregroundStyle(.secondary)
                 }
                 Section("Usual Portion") {
                     TextField("What it is, e.g. 1 bowl", text: optional($food.portionName))
@@ -255,8 +222,6 @@ struct FoodEditor: View {
         var saved = food
         saved.name = saved.name.trimmingCharacters(in: .whitespacesAndNewlines)
         saved.aliases = aliases.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        // Approved or synced while this was open.
-        saved.adjustment = model.foods.first { $0.id == food.id }?.adjustment
         problem = saved.validationError
         for name in [saved.name] + saved.aliases where problem == nil {
             if let same = existingFood(named: name, in: model.foods, except: saved.id) { problem = "\(name) is already saved as \(same.name)." }
@@ -401,10 +366,7 @@ struct FoodDoseNotes: View {
     var body: some View {
         ForEach(notes) { note in
             Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(note.name): \(note.response)")
-                    if let adjustment = note.adjustment { Text(adjustment).foregroundStyle(.secondary) }
-                }
+                Text("\(note.name): \(note.response)")
             } icon: {
                 Image(systemName: "fork.knife")
             }
@@ -422,19 +384,15 @@ public struct FoodDoseNote: Identifiable, Equatable {
     public let id: UUID
     let name: String
     let response: String
-    let adjustment: String?
 }
 
 public extension GlucoseModel {
     /// What to show beside the Suggested Dose for the Foods in `draft`: only those eaten before.
     func foodDoseNotes(for draft: MealDraft) -> [FoodDoseNote] {
         var seen: Set<UUID> = []
-        let effect = draft.meal(state: .planned).flatMap(foodEffect(on:))
         return (draft.foods ?? []).filter { seen.insert($0.foodId).inserted }.compactMap { logged in
             guard let learning = foodLearning[logged.foodId], !learning.occasions.isEmpty else { return nil }
-            var adjustment: String?
-            if let effect, effect.foodName == logged.name { adjustment = "In the Forecast it \(effect.effect)." }
-            return FoodDoseNote(id: logged.foodId, name: logged.name, response: learning.summary.line, adjustment: adjustment)
+            return FoodDoseNote(id: logged.foodId, name: logged.name, response: learning.summary.line)
         }
     }
 }

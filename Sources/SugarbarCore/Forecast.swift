@@ -61,24 +61,6 @@ public struct ForecastWithoutUpcomingPlans: Equatable, Sendable {
     }
 }
 
-/// At every point the lower of the Forecast with and without the Food Adjustments, without upcoming Meal Plans.
-public struct ForecastLowGuard: Equatable, Sendable {
-    public let points: [ForecastPoint]
-    public let lowCrossing: Date?
-
-    init(_ first: [ForecastPoint], _ second: [ForecastPoint], low: Double) {
-        let longer = first.count >= second.count ? first : second
-        points = longer.indices.map { index in
-            // Past its end a Forecast has settled, so its last value holds.
-            let a = index < first.count ? first[index] : first[first.count - 1]
-            let b = index < second.count ? second[index] : second[second.count - 1]
-            let lower = a.value <= b.value ? a : b
-            return ForecastPoint(date: longer[index].date, value: lower.value, lower: lower.lower, upper: lower.upper)
-        }
-        lowCrossing = firstCrossing(points) { $0 < low }
-    }
-}
-
 public struct Forecast: Equatable, Sendable {
     /// Every 5 minutes from the latest Reading (its value, unchanged) until every Dose and
     /// Meal has finished acting, and at least `forecastDisplayHorizon` after the Reading.
@@ -101,11 +83,6 @@ public struct Forecast: Equatable, Sendable {
     public let withoutUpcomingPlans: ForecastWithoutUpcomingPlans?
     /// The Readings of the last 15 minutes are dense enough to trust a predicted low; see `hasRecentReadings`.
     public let hasRecentReadings: Bool
-    /// The approved Food Adjustments behind `points`.
-    public let foodEffects: [FoodEffect]
-    /// Set while `foodEffects` apply. The low Early Warnings read this, so what was learned about a Food
-    /// can add a low warning but never hide one.
-    public let lowGuard: ForecastLowGuard?
 
     public init(
         points: [ForecastPoint],
@@ -117,9 +94,7 @@ public struct Forecast: Equatable, Sendable {
         unexplainedRate: Double? = nil,
         carbAbsorptionFactor: Double = 1,
         withoutUpcomingPlans: ForecastWithoutUpcomingPlans? = nil,
-        hasRecentReadings: Bool = false,
-        foodEffects: [FoodEffect] = [],
-        lowGuard: ForecastLowGuard? = nil
+        hasRecentReadings: Bool = false
     ) {
         self.points = points
         self.insulinOnBoard = insulinOnBoard
@@ -131,8 +106,6 @@ public struct Forecast: Equatable, Sendable {
         self.carbAbsorptionFactor = carbAbsorptionFactor
         self.withoutUpcomingPlans = withoutUpcomingPlans
         self.hasRecentReadings = hasRecentReadings
-        self.foodEffects = foodEffects
-        self.lowGuard = lowGuard
     }
 
     /// Where glucose settles once every effect has finished.
@@ -143,7 +116,6 @@ public struct Forecast: Equatable, Sendable {
 
     /// `lowCrossing` without upcoming Meal Plans: carbs nobody has eaten yet must not hide a low.
     public var lowWarningCrossing: Date? {
-        if let lowGuard { return lowGuard.lowCrossing }
         if let withoutUpcomingPlans { return withoutUpcomingPlans.lowCrossing }
         return lowCrossing
     }
@@ -163,7 +135,7 @@ public struct Forecast: Equatable, Sendable {
     }
 
     private func warningPoints(within window: TimeInterval) -> [ForecastPoint] {
-        let points = lowGuard?.points ?? withoutUpcomingPlans?.points ?? points
+        let points = withoutUpcomingPlans?.points ?? points
         guard let start = points.first?.date else { return [] }
         return points.filter { $0.date.timeIntervalSince(start) <= window }
     }
@@ -192,8 +164,7 @@ public func forecast(
     therapy: TherapySettings,
     thresholds: Thresholds,
     sensorActivation: Date?,
-    now: Date,
-    foodEffects: [UUID: FoodEffect] = [:]
+    now: Date
 ) -> Forecast? {
     guard therapy.isValid,
           let sensitivity = therapy.insulinSensitivity,
@@ -226,9 +197,9 @@ public func forecast(
         let carbFactor: Double
     }
 
-    func project(_ counted: [Meal], usesFoods: Bool = true) -> Projection {
+    func project(_ counted: [Meal]) -> Projection {
         func carbEffect(at date: Date) -> Double {
-            counted.reduce(0) { $0 + $1.carbsAbsorbed(at: date, therapy: therapy, effect: usesFoods ? foodEffects[$1.id] : nil) * carbRise }
+            counted.reduce(0) { $0 + $1.carbsAbsorbed(at: date, therapy: therapy) * carbRise }
         }
 
         func modelled(at date: Date) -> Double { insulinEffect(at: date) + carbEffect(at: date) }
@@ -259,7 +230,7 @@ public func forecast(
 
         let carbDelay = max(0, (1 - carbFactor) * retrospectiveFadeDuration / 2)
         let effectsEnd = boluses.map { $0.timestamp.addingTimeInterval(therapy.insulinDuration) }
-            + counted.map { $0.timestamp.addingTimeInterval($0.absorptionTime(therapy) * max(1, foodEffects[$0.id]?.timeFactor ?? 1) + carbDelay) }
+            + counted.map { $0.timestamp.addingTimeInterval($0.absorptionTime(therapy) + carbDelay) }
         let horizon = max(forecastDisplayHorizon, (effectsEnd.max() ?? anchor).timeIntervalSince(anchor))
         let steps = Int((horizon / forecastStep).rounded(.up))
         let disagreement = abs(trend?.unexplained ?? 0) * 60
@@ -287,10 +258,6 @@ public func forecast(
 
     let shown = project(eatenAndUpcoming)
     let withoutUpcoming = eaten.count == eatenAndUpcoming.count ? nil : project(eaten).points
-    let applied = eatenAndUpcoming.compactMap { foodEffects[$0.id] }
-    let lowGuard = applied.isEmpty ? nil : ForecastLowGuard(
-        withoutUpcoming ?? shown.points, project(eaten, usesFoods: false).points, low: thresholds.low
-    )
 
     return Forecast(
         points: shown.points,
@@ -304,9 +271,7 @@ public func forecast(
         withoutUpcomingPlans: withoutUpcoming.map { points in
             ForecastWithoutUpcomingPlans(points: points, lowCrossing: firstCrossing(points) { $0 < thresholds.low })
         },
-        hasRecentReadings: hasRecentReadings(readings, latest: latest),
-        foodEffects: applied,
-        lowGuard: lowGuard
+        hasRecentReadings: hasRecentReadings(readings, latest: latest)
     )
 }
 
@@ -453,12 +418,10 @@ public func forecastFromHistory(
     meals: [Meal],
     sensorActivation: Date?,
     settings: Settings,
-    now: Date,
-    foods: [Food] = []
+    now: Date
 ) -> Forecast? {
     let therapy = settings.therapy
-    let slowest = settings.foodForecast.isEnabled ? FoodAdjustment.timeFactorRange.upperBound : 1
-    let since = now.addingTimeInterval(-max(therapy.insulinDuration, therapy.slowCarbAbsorptionTime * slowest))
+    let since = now.addingTimeInterval(-max(therapy.insulinDuration, therapy.slowCarbAbsorptionTime))
     return forecast(
         readings: history.readings(in: now.addingTimeInterval(-4 * momentumWindow)...now),
         doses: history.doses(in: since...now),
@@ -466,7 +429,6 @@ public func forecastFromHistory(
         therapy: therapy,
         thresholds: settings.thresholds,
         sensorActivation: sensorActivation,
-        now: now,
-        foodEffects: foodEffects(meals, foods: foods, settings: settings)
+        now: now
     )
 }

@@ -11,7 +11,6 @@ public struct Settings: Equatable, Sendable {
     public var dosing: DosingSettings
     /// The latest Therapy Proposal, kept after it is approved or rejected so every device sees the decision.
     public var therapyProposal: TherapyProposal?
-    public var foodForecast: FoodForecastSettings
 
     public init(
         thresholds: Thresholds,
@@ -22,8 +21,7 @@ public struct Settings: Equatable, Sendable {
         therapy: TherapySettings = .default,
         therapyLearning: TherapyLearning = .default,
         dosing: DosingSettings = .default,
-        therapyProposal: TherapyProposal? = nil,
-        foodForecast: FoodForecastSettings = .default
+        therapyProposal: TherapyProposal? = nil
     ) {
         self.thresholds = thresholds
         self.pollCadence = pollCadence
@@ -34,7 +32,6 @@ public struct Settings: Equatable, Sendable {
         self.therapyLearning = therapyLearning
         self.dosing = dosing
         self.therapyProposal = therapyProposal
-        self.foodForecast = foodForecast
     }
 
     public static let cadenceRange: ClosedRange<TimeInterval> = 30...300
@@ -48,7 +45,7 @@ public struct Settings: Equatable, Sendable {
 }
 
 public enum SettingsSection: Sendable {
-    case thresholds, therapy, dosing, alerts, therapyLearning, therapyProposal, foodForecast
+    case thresholds, therapy, dosing, alerts, therapyLearning, therapyProposal
 }
 
 public protocol SettingsStore: Sendable {
@@ -81,7 +78,6 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         static let therapyLearning = "therapy.learning"
         static let dosing = "dosing.settings"
         static let therapyProposal = "therapy.proposal"
-        static let foodForecast = "food.forecast"
         static let syncMarker = "sync.settingsMarker"
     }
 
@@ -101,8 +97,7 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
             therapy: TherapySettings.load(from: defaults),
             therapyLearning: loadTherapyLearning(),
             dosing: loadDosing(),
-            therapyProposal: defaults.data(forKey: Key.therapyProposal).flatMap { try? JSONDecoder().decode(TherapyProposal.self, from: $0) },
-            foodForecast: defaults.data(forKey: Key.foodForecast).flatMap { try? JSONDecoder().decode(FoodForecastSettings.self, from: $0) } ?? .default
+            therapyProposal: defaults.data(forKey: Key.therapyProposal).flatMap { try? JSONDecoder().decode(TherapyProposal.self, from: $0) }
         )
     }
 
@@ -127,9 +122,6 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         }
         if let learning = try? JSONEncoder().encode(settings.therapyLearning) {
             defaults.set(learning, forKey: Key.therapyLearning)
-        }
-        if let food = try? JSONEncoder().encode(settings.foodForecast) {
-            defaults.set(food, forKey: Key.foodForecast)
         }
         if let proposal = settings.therapyProposal {
             if let data = try? JSONEncoder().encode(proposal) { defaults.set(data, forKey: Key.therapyProposal) }
@@ -159,7 +151,6 @@ public final class UserDefaultsSettingsStore: SettingsStore, @unchecked Sendable
         case .alerts: return decodes(AlertSettings.self, Key.alerts)
         case .therapyLearning: return decodes(TherapyLearning.self, Key.therapyLearning)
         case .therapyProposal: return decodes(TherapyProposal.self, Key.therapyProposal)
-        case .foodForecast: return decodes(FoodForecastSettings.self, Key.foodForecast)
         }
     }
 

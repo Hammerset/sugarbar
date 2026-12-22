@@ -32,7 +32,7 @@ struct SyntheticFoodHistory {
     var seed: UInt64 = 1
     var therapy = TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)
     var food = Food(
-        id: UUID(uuidString: "00000000-0000-0000-0000-00000000F00D")!, name: "Porridge",
+        id: UUID(uuidString: "00000000-0000-0000-0000-00000000F00D")!, name: "Porridge", basis: .portion,
         nutrients: Nutrients(carbsGrams: 45), createdAt: Date(timeIntervalSince1970: 1_700_000_000)
     )
 

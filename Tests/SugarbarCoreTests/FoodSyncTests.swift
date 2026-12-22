@@ -11,7 +11,7 @@ import Testing
     private func device() -> SimulatedDevice { SimulatedDevice(server: server, clock: clock) }
 
     private func porridge(carbs: Double? = 45) -> Food {
-        Food(name: "Porridge", nutrients: Nutrients(carbsGrams: carbs, fatGrams: 7), createdAt: clock.now)
+        Food(name: "Porridge", basis: .portion, nutrients: Nutrients(carbsGrams: carbs, fatGrams: 7), createdAt: clock.now)
     }
 
     @Test func foodsAndNotesReachTheOtherDeviceWithTheirUnknownsStillUnknown() async throws {
@@ -117,7 +117,6 @@ import Testing
         let (phone, mac) = (device(), device())
         let food = porridge()
         phone.foods.upsert(food)
-        phone.settings.save({ var s = phone.settings.load(); s.foodForecast.isEnabled = true; return s }())
         try await phone.sync()
         try await mac.sync()
         var old = try #require(mac.stateStore.load())
@@ -131,7 +130,6 @@ import Testing
         mac.relaunch()
         try await mac.sync()
         #expect(mac.foods.load() == [food])
-        #expect(mac.settings.load().foodForecast.isEnabled)
     }
 
     @Test func anEditByAnOlderAppKeepsTheFoodsOnAMeal() async throws {
@@ -168,18 +166,6 @@ import Testing
         try await mac.sync()
         try await phone.sync()
         #expect(phone.meals.load().first?.foods == [])
-    }
-
-    @Test func theForecastSwitchSyncs() async throws {
-        let (phone, mac) = (device(), device())
-        try await phone.sync()
-        try await mac.sync()
-        #expect(!mac.settings.load().foodForecast.isEnabled)
-        clock.advance(60)
-        phone.settings.save({ var s = phone.settings.load(); s.foodForecast.isEnabled = true; return s }())
-        try await phone.sync()
-        try await mac.sync()
-        #expect(mac.settings.load().foodForecast.isEnabled)
     }
 
     @Test func mealsFromBeforeFoodsAreNotSentAgain() throws {

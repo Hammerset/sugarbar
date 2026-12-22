@@ -4,7 +4,7 @@ import SugarbarCore
 @testable import SugarbarUI
 
 @Suite struct MealDraftFoodsTests {
-    private let porridge = Food(name: "Porridge", nutrients: Nutrients(carbsGrams: 45, fatGrams: 7), portionGrams: 300, carbAbsorption: .slow)
+    private let porridge = Food(name: "Porridge", basis: .portion, nutrients: Nutrients(carbsGrams: 45, fatGrams: 7), portionGrams: 300, carbAbsorption: .slow)
     private let stew = Food(name: "Stew")
 
     @Test func aFoodFillsInTheMeal() throws {

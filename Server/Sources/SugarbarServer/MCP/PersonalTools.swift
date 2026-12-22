@@ -14,8 +14,8 @@ enum PersonalTools {
         name: "search_foods",
         title: "Remembered foods",
         description: """
-        Foods the user has saved, with the nutrients that are known (unknown ones are named, never zero), how glucose went after them \
-        and whether an adjustment for the Forecast was approved. Use it before asking the user for a food's nutrients or judging a dose for it. \
+        Foods the user has saved, with the nutrients that are known (unknown ones are named, never zero), how glucose went after them. \
+        Use it before asking the user for a food's nutrients or judging a dose for it. \
         Without a query, all of them by name.
         """,
         properties: MCPTools.timeZoneProperty.merging([
@@ -38,7 +38,6 @@ enum PersonalTools {
         for food in listed {
             lines.append("- \(foodFactsLine(food)). id \(food.id.uuidString)")
             if let learned = learning[food.id], !learned.occasions.isEmpty { lines.append("  Glucose after it: \(learned.summary.line)") }
-            if let line = foodAdjustmentLine(food, learning: learning[food.id], settings: settings) { lines.append("  \(line)") }
         }
         return lines.joined(separator: "\n")
     }
@@ -65,8 +64,6 @@ enum PersonalTools {
         if !food.notes.isEmpty { lines.append("Notes: " + quotedText(food.notes, limit: Food.maximumNotesLength)) }
         guard let learned else { return lines.joined(separator: "\n") }
         lines.append("Glucose after it: \(learned.summary.line)")
-        lines.append(foodAdjustmentLine(food, learning: learned, settings: settings) ?? learned.verdict.message)
-        if learned.proposal != nil, food.adjustment == nil { lines.append("Only the user can approve it, in the app under Foods.") }
         if !learned.occasions.isEmpty { lines.append("Occasions, newest first (mmol/L; \"vs model\" is actual minus what the insulin and carb model expected):") }
         lines += learned.occasions.prefix(30).map { "- " + occasionLine($0, clock: clock) }
         if learned.occasions.count > 30 { lines.append("- and \(learned.occasions.count - 30) older ones") }
@@ -98,16 +95,16 @@ enum PersonalTools {
         """,
         properties: [
             "id": Schema.string("The id of a saved food to change; leave out for a new one."),
-            "name": Schema.string("What the user calls it."),
+            "name": Schema.string("What the user calls it. Say which state the figures are for when it matters (dry or cooked pasta), since the weight must be of the same."),
             "aliases": Schema.array("Other names it goes by. Replaces the saved ones.", of: Schema.string("A name.")),
-            "basis": Schema.string("What the figures are for. Default portion.", enum: ["portion", "per_100g"]),
+            "basis": Schema.string("What the figures are for. Default per_100g, as on a label: the amount eaten is then given by weight. Use portion only when the weight is not known, e.g. a restaurant dish listed as 60 g carbs; never guess a weight.", enum: ["per_100g", "portion"]),
             "carbs_g": Schema.number("Available carbohydrate in grams, without fibre, as on European labels."),
             "fat_g": Schema.number("Fat in grams."),
             "protein_g": Schema.number("Protein in grams."),
             "fibre_g": Schema.number("Fibre in grams."),
             "kcal": Schema.number("Energy in kcal."),
             "portion_name": Schema.string("What one portion is, e.g. 1 bowl."),
-            "portion_g": Schema.number("What one portion weighs in grams."),
+            "portion_g": Schema.number("What one portion weighs in grams, when known, so an amount can also be given in portions."),
             "absorption": Schema.string("How fast its carbs absorb, preselected for Meals with it.", enum: CarbAbsorption.allCases.map(\.rawValue)),
             "source": Schema.string("Where the figures come from, e.g. the label, a food database or an estimate."),
             "notes": Schema.string("Anything else worth remembering about it."),
@@ -167,17 +164,13 @@ enum PersonalTools {
             }
         }
         try await WriteTools.store(tool, kind: AccountData.foodKind, id: food.id.uuidString, payload: food)
-        var line = "Saved: \(foodFactsLine(food)). id \(food.id.uuidString)"
-        if food.adjustment != nil, food.adjustmentPause(try await tool.data.settings()) == .figuresChanged {
-            line += "\nIts approved Forecast adjustment is paused, because it was learned with another carb figure."
-        }
-        return line
+        return "Saved: \(foodFactsLine(food)). id \(food.id.uuidString)"
     }
 
     static let deleteFood = MCPTool(
         name: "delete_food",
         title: "Forget a food",
-        description: "Deletes a saved food (id from search_foods) on every device, with its approved adjustment. Meals logged with it stay as they are.",
+        description: "Deletes a saved food (id from search_foods) on every device. Meals logged with it stay as they are.",
         properties: ["id": Schema.string("The food's id.")],
         required: ["id"],
         readOnly: false,

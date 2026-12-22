@@ -45,7 +45,7 @@ enum MCPTools {
         let view = window.interval(endingAt: now)
         let foods = try await tool.data.foods()
         let notes = try await tool.data.contextNotes()
-        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: now, foods: foods)
+        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: now)
         let estimate = estimateTherapy(history: history, meals: meals, settings: settings, now: now)
         let learning = learnForecastParameters(history: history, meals: meals, settings: settings, now: now)
         let inView = Set(meals.filter { $0.timestamp >= view.lowerBound }.flatMap { $0.foods ?? [] }.map(\.foodId))
@@ -247,12 +247,10 @@ enum MCPTools {
         let version = versionInEffect(settings.therapyLearning.versions, at: at)
         if let version { settings.therapy = version.therapy }
         let therapy = settings.therapy
-        let lookback = max(therapy.insulinDuration, therapy.slowCarbAbsorptionTime * FoodAdjustment.timeFactorRange.upperBound)
+        let lookback = max(therapy.insulinDuration, therapy.slowCarbAbsorptionTime)
         let history = try await tool.data.history(in: at.addingTimeInterval(-lookback)...at, glooko: glooko)
         let meals = try await tool.data.meals(in: at.addingTimeInterval(-lookback)...at)
-        // An adjustment approved since was not part of the Forecast then.
-        let foods = settings.foodForecast.isEnabled ? try await tool.data.foods().filter { ($0.adjustment?.learnedAt ?? at) <= at } : []
-        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: at, foods: foods)
+        let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: at)
 
         var lines = ["At \(clock.format(at, "EEE yyyy-MM-dd HH:mm")) \(clock.zoneLabel(at: at)):"]
         if let latest = history.readings(in: at.addingTimeInterval(-3600)...at).last {
@@ -294,7 +292,6 @@ enum MCPTools {
         if let high = forecast.highCrossing { outlook.append("above \(formatMmolPerL(thresholds.high)) at \(clock.format(high, "HH:mm"))") }
         if forecast.isUncertain { outlook.append("trend and model disagree, less certain than usual") }
         if !outlook.isEmpty { lines.append("Forecast " + outlook.joined(separator: "; ") + ".") }
-        if let foods = foodEffectsLine(forecast) { lines.append(foods) }
         return lines
     }
 

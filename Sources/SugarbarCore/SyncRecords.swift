@@ -86,7 +86,6 @@ struct SyncLocalRecords {
         case .alerts: settings.hasStored(.alerts)
         case .therapyLearning: settings.hasStored(.therapyLearning)
         case .therapyProposal: settings.hasStored(.therapyProposal)
-        case .foodForecast: settings.hasStored(.foodForecast)
         case .meal, .manualDose, .food, .contextNote: true
         }
     }
@@ -104,7 +103,6 @@ struct SyncLocalRecords {
         case .alerts: record(settings.alerts, timestamp: nil)
         case .therapyLearning: record(settings.therapyLearning, timestamp: nil)
         case .therapyProposal: record(TherapyProposalRecord(proposal: settings.therapyProposal), timestamp: nil)
-        case .foodForecast: record(settings.foodForecast, timestamp: nil)
         case .meal, .manualDose, .food, .contextNote: nil
         }
     }
@@ -195,7 +193,6 @@ struct SyncLocalRecords {
             case .alerts: updated.alerts = try payload.decode(AlertSettings.self)
             case .therapyLearning: updated.therapyLearning = try payload.decode(TherapyLearning.self)
             case .therapyProposal: updated.therapyProposal = try payload.decode(TherapyProposalRecord.self).proposal
-            case .foodForecast: updated.foodForecast = try payload.decode(FoodForecastSettings.self)
             case .meal, .manualDose, .food, .contextNote: return [:]
             }
         } catch {

@@ -21,7 +21,7 @@ private typealias JSON = SugarbarServer.JSONValue
         let token = try await createAccount()
         try await withServer { client in
             let reply = try await client.sync(token: token)
-            #expect(Set(reply.kinds ?? []).isSuperset(of: ["meal", "food", "contextNote", "foodForecast"]))
+            #expect(Set(reply.kinds ?? []).isSuperset(of: ["meal", "food", "contextNote"]))
         }
     }
 
@@ -29,7 +29,7 @@ private typealias JSON = SugarbarServer.JSONValue
         let token = try await createAccount()
         try await withServer { client in
             let saved = try await client.tool(token: token, "save_food", [
-                "name": .string("Oat porridge"), "aliases": .array([.string("Havregrøt")]), "carbs_g": .int(45), "fat_g": .int(7),
+                "name": .string("Oat porridge"), "aliases": .array([.string("Havregrøt")]), "basis": .string("portion"), "carbs_g": .int(45), "fat_g": .int(7),
                 "portion_name": .string("1 bowl"), "portion_g": .int(300), "absorption": .string("slow"), "source": .string("the label"),
             ])
             let food = try id(in: saved)
@@ -64,7 +64,7 @@ private typealias JSON = SugarbarServer.JSONValue
     @Test func unknownCarbsAreAskedForNotCountedAsZero() async throws {
         let token = try await createAccount()
         try await withServer { client in
-            let known = try id(in: try await client.tool(token: token, "save_food", ["name": .string("Bread"), "carbs_g": .int(20), "fat_g": .int(1)]))
+            let known = try id(in: try await client.tool(token: token, "save_food", ["name": .string("Bread"), "basis": .string("portion"), "carbs_g": .int(20), "fat_g": .int(1)]))
             let unknown = try id(in: try await client.tool(token: token, "save_food", ["name": .string("Stew")]))
             let foods = JSON.array([.object(["food_id": .string(known)]), .object(["food_id": .string(unknown)])])
             #expect(try await client.tool(token: token, "log_meal", ["foods": foods]).contains("not all known"))
@@ -75,23 +75,21 @@ private typealias JSON = SugarbarServer.JSONValue
         }
     }
 
-    @Test func changingAFoodKeepsTheRestAndTheUsersApproval() async throws {
+    @Test func changingAFoodKeepsTheRest() async throws {
         let token = try await createAccount()
         let history = StableDays(days: 0)
         try await withServer { client in
-            _ = try await client.sync(token: token, changes: [try history.change("food", history.approvedFood)])
+            _ = try await client.sync(token: token, changes: [try history.change("food", history.food)])
             let food = history.food.id.uuidString
-            let text = try await client.tool(token: token, "save_food", ["id": .string(food), "notes": .string("With milk"), "clear": .array([.string("fat_g")])])
-            #expect(!text.contains("paused"))
+            _ = try await client.tool(token: token, "save_food", ["id": .string(food), "notes": .string("With milk"), "clear": .array([.string("fat_g")])])
             let kept = try #require(try await stored(Food.self, "food", client, token).first)
-            #expect(kept.adjustment == history.approvedFood.adjustment)
+            #expect(kept.basis == .portion)
             #expect(kept.nutrients == Nutrients(carbsGrams: 45) && kept.notes == "With milk")
-            #expect(try await client.tool(token: token, "save_food", ["id": .string(food), "carbs_g": .int(60)]).contains("paused"))
             #expect(try await client.tool(token: token, "save_food", ["id": .string(food), "basis": .string("per_100g")]).contains("Changing the basis"))
         }
     }
 
-    @Test func theResponseIsRecalledAndOnlyAnApprovedAdjustmentMovesTheForecast() async throws {
+    @Test func theResponseIsRecalled() async throws {
         let token = try await createAccount()
         let history = StableDays(days: 10)
         try await withServer { client in
@@ -100,22 +98,9 @@ private typealias JSON = SugarbarServer.JSONValue
 
             let details = try await client.tool(token: token, "get_food", ["id": .string(history.food.id.uuidString), "time_zone": .string("UTC")])
             #expect(details.contains("10 clean of 11 occasions"))
-            #expect(details.contains("NOT approved, so not used"))
             #expect(details.contains("vs model"))
-            #expect(details.contains("Only the user can approve it"))
-
-            // Switched on, but nothing approved yet.
-            _ = try await client.sync(token: token, changes: [try history.change("foodForecast", FoodForecastSettings(isEnabled: true), id: "default")])
-            #expect(!(try await client.tool(token: token, "get_state_at", [:]).contains("Approved food adjustments")))
-
-            _ = try await client.sync(token: token, changes: [try history.change("food", history.approvedFood, secondsLater: 1)])
             let summary = try await client.tool(token: token, "summary", ["hours": .int(4)])
-            #expect(summary.contains("Approved food adjustments counted in this Forecast: \"Porridge\" acts like"))
             #expect(summary.contains("## Personal context") && summary.contains("10 clean of 11 occasions"))
-            #expect(try await client.tool(token: token, "get_state_at", [:]).contains("Approved food adjustments"))
-
-            _ = try await client.sync(token: token, changes: [try history.change("foodForecast", FoodForecastSettings(isEnabled: false), id: "default", secondsLater: 2)])
-            #expect(try await client.tool(token: token, "summary", ["hours": .int(4)]).contains("turned off"))
         }
     }
 
@@ -180,16 +165,7 @@ private struct StableDays {
     let days: Int
     let now = Date()
     let therapy = TherapySettings(insulinSensitivity: 2.5, carbRatio: 10)
-    let food = Food(name: "Porridge", nutrients: Nutrients(carbsGrams: 45, fatGrams: 7), createdAt: Date().addingTimeInterval(-40 * 86400))
-
-    var approvedFood: Food {
-        var food = food
-        food.adjustment = FoodAdjustment(
-            carbFactor: 1.15, timeFactor: 1, absorption: .normal, basis: FoodAdjustmentBasis(therapy, absorption: .normal, food: food)!, occasions: 10,
-            backtest: FoodBacktest(occasions: 7, errorWithout: 1, errorWith: 0.4, improved: 7, missedLowsWithout: 0, missedLowsWith: 0), learnedAt: now.addingTimeInterval(-60)
-        )
-        return food
-    }
+    let food = Food(name: "Porridge", basis: .portion, nutrients: Nutrients(carbsGrams: 45, fatGrams: 7), createdAt: Date().addingTimeInterval(-40 * 86400))
 
     private func start(_ day: Int) -> Date { day == 0 ? now.addingTimeInterval(-1200) : now.addingTimeInterval(-Double(day) * 86400) }
 

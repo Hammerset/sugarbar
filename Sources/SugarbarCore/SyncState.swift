@@ -12,13 +12,12 @@ public enum SyncKind: String, CaseIterable, Codable, Sendable {
     case therapyProposal
     case food
     case contextNote
-    case foodForecast
 
     var isSettings: Bool { ![.meal, .manualDose, .food, .contextNote].contains(self) }
 
     /// A Sync Server from before these kinds refuses a whole request that carries one, so they wait
     /// in the outbox until the server says it stores them.
-    var needsServerSupport: Bool { [.food, .contextNote, .foodForecast].contains(self) }
+    var needsServerSupport: Bool { [.food, .contextNote].contains(self) }
 
     static let settingsRecordId = "default"
 }

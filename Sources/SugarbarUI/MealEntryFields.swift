@@ -107,9 +107,11 @@ public struct MealDraft: Equatable {
     }
 
     /// The Meal as typed, as one portion of a new Food.
+    /// Per portion, as the Meal's weight is not known.
     public func asFood() -> Food {
         Food(
             name: summary == "Meal" ? "" : summary.trimmingCharacters(in: .whitespacesAndNewlines),
+            basis: .portion,
             nutrients: Nutrients(carbsGrams: carbsGrams > 0 ? carbsGrams : nil, fatGrams: fatGrams, proteinGrams: proteinGrams, fibreGrams: fibreGrams, energyKcal: energyKcal),
             carbAbsorption: carbAbsorption == .normal ? nil : carbAbsorption
         )

@@ -239,21 +239,6 @@ open class GlucoseModel {
         personalContextChanged()
     }
 
-    public func approveFoodAdjustment(_ adjustment: FoodAdjustment, for food: Food) {
-        setFoodAdjustment(adjustment, for: food)
-    }
-
-    public func removeFoodAdjustment(from food: Food) {
-        setFoodAdjustment(nil, for: food)
-    }
-
-    /// Applied to the Food as stored, so approving never undoes an edit made elsewhere meanwhile.
-    private func setFoodAdjustment(_ adjustment: FoodAdjustment?, for food: Food) {
-        guard var stored = foodStore.load().first(where: { $0.id == food.id }) else { return }
-        stored.adjustment = adjustment
-        saveFood(stored)
-    }
-
     public func saveContextNote(_ note: ContextNote) {
         contextNotes = noteStore.upsert(note)
         personalContextChanged()
@@ -265,15 +250,8 @@ open class GlucoseModel {
     }
 
     private func personalContextChanged() {
-        now = Date()
-        refreshForecast()
         sync.localChangeHappened()
         learnFromFoods()
-    }
-
-    /// What the approved adjustment, if any, would do to a Meal like this one.
-    public func foodEffect(on meal: Meal) -> FoodEffect? {
-        foodEffects([meal], foods: foods, settings: settings)[meal.id]
     }
 
     public func learnFromFoods() {
@@ -556,8 +534,7 @@ open class GlucoseModel {
             meals: meals,
             sensorActivation: sensorActivation,
             settings: settings,
-            now: now,
-            foods: foods
+            now: now
         )
         recordForecast(forecast, history: historyStore, meals: meals, settings: settings, log: forecastLog, now: now)
     }

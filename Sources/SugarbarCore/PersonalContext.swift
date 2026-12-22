@@ -29,21 +29,6 @@ public func foodFactsLine(_ food: Food) -> String {
     return line
 }
 
-/// Whether an adjustment for the Food changes the Forecast now, or waits for the user.
-public func foodAdjustmentLine(_ food: Food, learning: FoodLearning?, settings: Settings) -> String? {
-    if let adjustment = food.adjustment {
-        let state = food.adjustmentPause(settings)?.message ?? "Used in the Forecast."
-        return "Approved adjustment: \(adjustment.effect), \(adjustment.evidence). \(state)"
-    }
-    return learning?.proposal.map { "NOT approved, so not used: \($0.effect), \($0.evidence)." }
-}
-
-/// The approved Food Adjustments behind `forecast`, and what they leave alone; nil without any.
-public func foodEffectsLine(_ forecast: Forecast) -> String? {
-    guard !forecast.foodEffects.isEmpty else { return nil }
-    return "Approved food adjustments counted in this Forecast: \(forecast.foodEffects.map(\.quoted).joined(separator: "; ")). Predicted lows use the lower of the Forecast with and without them; Carbs on Board and the dose calculation leave them out."
-}
-
 /// "\"Oat porridge\" 1.5 portions, \"Banana\" 120 g".
 public func mealFoodsLine(_ foods: [MealFood]) -> String {
     foods.map { "\(quotedText($0.name, limit: Food.maximumNameLength)) \($0.amount.label)" }.joined(separator: ", ")
@@ -65,7 +50,6 @@ public func personalContextLines(
     foods: [Food],
     learning: [UUID: FoodLearning],
     meals: [Meal],
-    settings: Settings,
     span: ClosedRange<Date>,
     now: Date,
     limit: Int = 12,
@@ -91,7 +75,6 @@ public func personalContextLines(
     list("Foods and how glucose went after them:", known) { food in
         var text = foodFactsLine(food) + "."
         if let learned = learning[food.id] { text += " " + learned.summary.line }
-        if let adjustment = foodAdjustmentLine(food, learning: learning[food.id], settings: settings) { text += " " + adjustment }
         return text
     }
     return lines

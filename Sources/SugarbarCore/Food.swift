@@ -72,9 +72,9 @@ public struct FoodAmount: Codable, Equatable, Sendable {
     }
 }
 
-/// What a Food's figures are for.
+/// What a Food's figures are for: 100 g, as on a label, or one portion when its weight is not known.
 public enum FoodBasis: String, Codable, Sendable, CaseIterable {
-    case portion, per100g
+    case per100g, portion
 
     public var label: String { self == .portion ? "Per portion" : "Per 100 g" }
 }
@@ -95,22 +95,19 @@ public struct Food: Codable, Equatable, Sendable, Identifiable {
     public var source: String?
     public var notes: String
     public let createdAt: Date
-    /// The Food Adjustment the user approved; nil until they do.
-    public var adjustment: FoodAdjustment?
 
     public init(
         id: UUID = UUID(),
         name: String,
         aliases: [String] = [],
-        basis: FoodBasis = .portion,
+        basis: FoodBasis = .per100g,
         nutrients: Nutrients = Nutrients(),
         portionName: String? = nil,
         portionGrams: Double? = nil,
         carbAbsorption: CarbAbsorption? = nil,
         source: String? = nil,
         notes: String = "",
-        createdAt: Date = Date(),
-        adjustment: FoodAdjustment? = nil
+        createdAt: Date = Date()
     ) {
         self.id = id
         self.name = name
@@ -123,7 +120,6 @@ public struct Food: Codable, Equatable, Sendable, Identifiable {
         self.source = source
         self.notes = notes
         self.createdAt = createdAt
-        self.adjustment = adjustment
     }
 
     public init(from decoder: Decoder) throws {
@@ -132,6 +128,7 @@ public struct Food: Codable, Equatable, Sendable, Identifiable {
             id: try container.decode(UUID.self, forKey: .id),
             name: try container.decode(String.self, forKey: .name),
             aliases: try container.decodeIfPresent([String].self, forKey: .aliases) ?? [],
+            // Not the default for new Foods: reading a record as per 100 g would change its carbs.
             basis: try container.decodeIfPresent(FoodBasis.self, forKey: .basis) ?? .portion,
             nutrients: try container.decodeIfPresent(Nutrients.self, forKey: .nutrients) ?? Nutrients(),
             portionName: try container.decodeIfPresent(String.self, forKey: .portionName),
@@ -139,8 +136,7 @@ public struct Food: Codable, Equatable, Sendable, Identifiable {
             carbAbsorption: try? container.decodeIfPresent(CarbAbsorption.self, forKey: .carbAbsorption),
             source: try container.decodeIfPresent(String.self, forKey: .source),
             notes: try container.decodeIfPresent(String.self, forKey: .notes) ?? "",
-            createdAt: try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast,
-            adjustment: try? container.decodeIfPresent(FoodAdjustment.self, forKey: .adjustment)
+            createdAt: try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
         )
     }
 
@@ -155,9 +151,9 @@ public struct Food: Codable, Equatable, Sendable, Identifiable {
         return factor.map(nutrients.scaled) ?? Nutrients()
     }
 
-    /// One portion, or 100 g of a Food with no portion weight.
+    /// The usual weight of a Food with figures per 100 g (100 g when no portion weight is known), else one portion.
     public var usualAmount: FoodAmount {
-        basis == .per100g && portionGrams == nil ? FoodAmount(100, .gram) : FoodAmount(1, .portion)
+        basis == .per100g ? FoodAmount(portionGrams ?? 100, .gram) : FoodAmount(1, .portion)
     }
 
     /// The same amount in another unit, or one portion or 100 g when the portion's weight is unknown.

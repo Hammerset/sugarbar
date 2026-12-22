@@ -150,14 +150,8 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
 
     /// Grams absorbed by `date`, linearly over the absorption time.
     public func carbsAbsorbed(at date: Date, therapy: TherapySettings) -> Double {
-        carbsAbsorbed(at: date, therapy: therapy, effect: nil)
-    }
-
-    /// The same for a Meal whose Food is known to act differently.
-    func carbsAbsorbed(at date: Date, therapy: TherapySettings, effect: FoodEffect?) -> Double {
         let elapsed = date.timeIntervalSince(timestamp)
-        let duration = absorptionTime(therapy) * (effect?.timeFactor ?? 1)
-        return carbsGrams * (effect?.carbFactor ?? 1) * min(max(elapsed / duration, 0), 1)
+        return carbsGrams * min(max(elapsed / absorptionTime(therapy), 0), 1)
     }
 
     public var isPlanned: Bool { state == .planned }
