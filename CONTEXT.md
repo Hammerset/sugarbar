@@ -189,8 +189,12 @@ The plain-text account of the chart's selected range that **Copy for Claude** pu
 _Avoid_: export, report, dump.
 
 **Sync**:
-Keeping Meals, Manual Doses, Foods, Context Notes, Readings, Glooko Doses and the shared settings the same on every device through the **Sync Server**. Local-first: each device keeps working offline, and its edits wait in an outbox until the server confirms them. The latest edit of a record wins; a deletion is an edit. Opt-in per device.
+Keeping Meals, Manual Doses, Foods, Context Notes, Readings, Glooko Doses and the shared settings the same on every device through the **Sync Server**. Local-first: each device keeps working offline, and its edits wait in an outbox until the server confirms them. The latest edit of a record wins; a deletion is an edit. Settings are different: the Sync Server's copy is the one that counts, the device's is a copy to use offline, and a change says which version it was made from. Two changes made apart become a **Settings Conflict** or are merged, never dropped silently. Opt-in per device; without it a device's settings are its own, and the app says so.
 _Avoid_: backup, cloud, import (that is **Backfill**).
+
+**Settings Conflict**:
+Therapy Settings, Dose Settings or the Reference Range changed on this device and on the Sync Server without either change knowing of the other, or found different at **First Contact**. Both apps show the two values and ask; until the user picks, the device uses its own and everything else the server's, and the Suggested Dose says so. The pick is recorded in the Change Log and as a **Therapy Version**. Alerts are merged switch by switch, and the Change Log, Therapy Versions and **Excluded Days** by entry, without asking.
+_Avoid_: merge conflict, sync error.
 
 **Sync Server**:
 The small server the user hosts (with Postgres behind it) that every device syncs with, reached with an access token per account. It stores records as given and never interprets them.
@@ -204,7 +208,7 @@ _Avoid_: Glooko sync (that is reading Doses from Glooko), export.
 A Manual Dose as it comes back from Glooko after the **Glooko Bridge** wrote it: a Glooko Dose without a Pen. Never counted, so a Dose is not counted twice.
 
 **First Contact**:
-A device's first Sync with a Sync Server. Meals and Manual Doses already on the device go up stamped with their own time; settings go up only when the server has none and they are not the defaults, so a fresh install never overwrites real settings.
+A device's first Sync with a Sync Server. Meals and Manual Doses already on the device go up stamped with their own time; settings go up only when the server has none and they are not the defaults, so a fresh install never overwrites real settings. When both have settings and they differ, therapy values become a **Settings Conflict**; a section still at its defaults, wiped or unreadable takes the server's without asking.
 _Avoid_: initial import, onboarding.
 
 ## Relationships
@@ -237,7 +241,7 @@ _Avoid_: initial import, onboarding.
 - The **Forecast Log** stays on its device; **Sync** carries the settings it was made with, not the log.
 - A **Claude Snapshot** covers exactly the range selected on the chart; beyond 3 days, days before the last 3 collapse to one line each.
 - Meals live in each device's App Group (phone and widget; the Mac on its own). Eaten phone Meals are mirrored to Apple Health (carbs, plus fat, protein and energy when known), and editing or deleting one updates or removes its Health samples; Meal Plans and Mac Meals are not. With **Sync**, a Meal logged on one device reaches the other; the phone mirrors Meals that arrive through Sync to Apple Health too, and the Mac never writes Health. Eaten Meals reach Glooko only through the **Glooko Bridge**, and carbs logged in the Glooko app come back as Meals through it.
-- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log** with **Excluded Days**, **Therapy Versions**, a rejected **Calibration Proposal** and the latest **Therapy Proposal**; poll cadence, the followed connection, sign-ins and each device's record of posted **Alerts** stay per device. Push tokens go to the Sync Server directly, not through Sync; the server's record of **Server Alerts** is its own.
+- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log** with **Excluded Days**, **Therapy Versions**, a rejected **Calibration Proposal** and the latest **Therapy Proposal**; poll cadence, the followed connection, the accepted disclaimer, sign-ins, the Sync Server's address and token, and each device's record of posted **Alerts** stay per device. Push tokens go to the Sync Server directly, not through Sync; the server's record of **Server Alerts** is its own.
 
 ## Example dialogue
 

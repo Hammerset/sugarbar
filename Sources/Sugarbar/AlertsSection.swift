@@ -21,6 +21,7 @@ struct AlertsSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .onChange(of: model.settings.alerts) { _, saved in alerts = saved }
         .onChange(of: alerts) { _, newValue in
             model.updateSettings { $0.alerts = newValue }
         }

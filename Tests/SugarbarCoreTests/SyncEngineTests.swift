@@ -464,6 +464,20 @@ import Testing
         #expect(!coordinator.isSyncing)
     }
 
+    @Test func aChangeFromAnotherDeviceArrivesWithoutAnythingHappeningHere() async throws {
+        let server = FakeSyncServer()
+        let clock = TestClock(Date())
+        let mac = SimulatedDevice(server: server, clock: clock)
+        let phone = SimulatedDevice(server: server, clock: clock)
+        let coordinator = SyncCoordinator(engine: phone.engine, isConfigured: { true }, pollInterval: 0.02)
+        coordinator.syncNow()
+        await coordinator.idle()
+        mac.settings.save({ var s = Settings.default; s.therapy.carbRatio = 8; return s }())
+        try await mac.sync()
+        for _ in 0..<500 where phone.settings.load().therapy.carbRatio != 8 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(phone.settings.load().therapy.carbRatio == 8)
+    }
+
     @Test func backsOffAfterFailuresUpToHalfAnHour() {
         #expect(syncRetryDelay(afterFailures: 1) == 30)
         #expect(syncRetryDelay(afterFailures: 3) == 120)

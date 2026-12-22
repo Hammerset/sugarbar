@@ -39,6 +39,7 @@ struct MealLogView: View {
                         pendingTherapySuggestions: model.therapySuggestions,
                         doseCoverage: model.doseCoverage,
                         foodNotes: model.foodDoseNotes(for: draft),
+                        settingsConflicts: model.sync.status.conflicts,
                         penStep: model.settings.dosing.penStep,
                         onLogDose: openDoseLog,
                         onSavePlan: { save(as: .planned) },

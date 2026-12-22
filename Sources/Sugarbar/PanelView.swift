@@ -85,7 +85,8 @@ struct PanelView: View {
             latest: model.latest,
             settings: model.settings,
             meals: model.meals,
-            now: model.now
+            now: model.now,
+            settingsConflicts: model.sync.status.conflicts
         )
     }
 

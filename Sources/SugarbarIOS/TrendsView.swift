@@ -136,6 +136,7 @@ struct TrendsView: View {
             settings: model.settings,
             meals: model.meals,
             now: model.now,
+            settingsConflicts: model.sync.status.conflicts,
             syncErrors: [model.healthKitError].compactMap { $0 }
         )
     }

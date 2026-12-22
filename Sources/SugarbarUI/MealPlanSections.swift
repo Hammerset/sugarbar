@@ -8,6 +8,7 @@ public struct MealPlanSections: View {
     let pendingTherapySuggestions: [TherapySuggestion]
     let doseCoverage: DoseCoverage?
     let foodNotes: [FoodDoseNote]
+    let settingsConflicts: [SettingsConflict]
     let penStep: Double
     let onLogDose: () -> Void
     let onSavePlan: () -> Void
@@ -20,6 +21,7 @@ public struct MealPlanSections: View {
         pendingTherapySuggestions: [TherapySuggestion] = [],
         doseCoverage: DoseCoverage? = nil,
         foodNotes: [FoodDoseNote] = [],
+        settingsConflicts: [SettingsConflict] = [],
         penStep: Double,
         onLogDose: @escaping () -> Void,
         onSavePlan: @escaping () -> Void,
@@ -31,6 +33,7 @@ public struct MealPlanSections: View {
         self.pendingTherapySuggestions = pendingTherapySuggestions
         self.doseCoverage = doseCoverage
         self.foodNotes = foodNotes
+        self.settingsConflicts = settingsConflicts
         self.penStep = penStep
         self.onLogDose = onLogDose
         self.onSavePlan = onSavePlan
@@ -41,6 +44,11 @@ public struct MealPlanSections: View {
     public var body: some View {
         Section {
             SuggestedDoseRows(suggestion: suggestion, doseCoverage: doseCoverage, onLogEarlierDose: onLogEarlierDose)
+            ForEach(settingsConflicts.filter { [.therapy, .dosing].contains($0.kind) }) { conflict in
+                Label("\(conflict.name) differ from the server's. This dose uses this device's.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
             FoodDoseNotes(notes: foodNotes)
             ForEach(pendingTherapySuggestions, id: \.quantity) { pending in
                 Label {

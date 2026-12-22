@@ -98,7 +98,7 @@ public struct AttentionItem: Identifiable, Equatable {
 }
 
 /// Only what needs the user now: no data, a predicted low, a split dose or a planned meal that is due, a Therapy Proposal
-/// waiting for approval, a sync error.
+/// waiting for approval, settings that differ from the server's, a sync error.
 public func attentionItems(
     content: BarContent,
     statusMessage: String?,
@@ -107,6 +107,7 @@ public func attentionItems(
     settings: SugarbarCore.Settings,
     meals: [Meal],
     now: Date,
+    settingsConflicts: [SettingsConflict] = [],
     syncErrors: [String] = []
 ) -> [AttentionItem] {
     var items: [AttentionItem] = []
@@ -124,6 +125,9 @@ public func attentionItems(
     }
     if let proposal = settings.visibleTherapyProposal {
         items.append(AttentionItem(id: "therapyProposal", systemImage: "text.bubble", text: "\(proposal.source) proposes \(proposal.changeSummary). Review it in Therapy Settings.", tone: .neutral, opensMeal: false))
+    }
+    for conflict in settingsConflicts {
+        items.append(AttentionItem(id: "conflict\(conflict.kind.rawValue)", systemImage: "exclamationmark.icloud", text: "\(conflict.name) here and on the server differ. Pick one in Settings › Sync.", tone: .warning, opensMeal: false))
     }
     for (index, error) in syncErrors.enumerated() {
         items.append(AttentionItem(id: "sync\(index)", systemImage: "exclamationmark.icloud", text: error, tone: .warning, opensMeal: false))

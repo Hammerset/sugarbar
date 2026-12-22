@@ -61,6 +61,7 @@ struct SettingsView: View {
         Form {
             switch tab {
             case .glucose:
+                SettingsConflictSections(model: model, kinds: [.thresholds, .alerts])
                 accountSection
                 sensorSection
                 referenceRangeSection
@@ -77,6 +78,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: model.settings.thresholds) { _, saved in
+            (urgentLow, low, high, urgentHigh) = (saved.urgentLow, saved.low, saved.high, saved.urgentHigh)
+        }
     }
 
     private var accountSection: some View {

@@ -6,6 +6,7 @@ struct SyncSettingsView: View {
 
     var body: some View {
         Form {
+            SettingsConflictSections(model: model)
             Section {
                 SyncSettingsRows(coordinator: model.sync, store: model.syncSettings)
             } footer: {

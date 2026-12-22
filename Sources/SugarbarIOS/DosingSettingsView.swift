@@ -15,12 +15,17 @@ struct DosingSettingsView: View {
 
     var body: some View {
         Form {
+            SettingsConflictSections(model: model, kinds: [.dosing])
             Section {
                 DosingSettingsFields(dosing: $dosing)
             } footer: {
-                Text(DosingSettingsFields.note)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(DosingSettingsFields.note)
+                    SettingsHomeLine(coordinator: model.sync)
+                }
             }
         }
+        .onChange(of: model.settings.dosing) { _, saved in dosing = saved }
         .navigationTitle("Dose Settings")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
