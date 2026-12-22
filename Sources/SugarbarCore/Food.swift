@@ -160,6 +160,14 @@ public struct Food: Codable, Equatable, Sendable, Identifiable {
         basis == .per100g && portionGrams == nil ? FoodAmount(100, .gram) : FoodAmount(1, .portion)
     }
 
+    /// The same amount in another unit, or one portion or 100 g when the portion's weight is unknown.
+    public func amount(_ amount: FoodAmount, in unit: FoodUnit) -> FoodAmount {
+        guard amount.unit != unit else { return amount }
+        guard let portionGrams, portionGrams > 0 else { return unit == .portion ? FoodAmount(1, .portion) : FoodAmount(100, .gram) }
+        let value = unit == .gram ? amount.value * portionGrams : amount.value / portionGrams
+        return FoodAmount((value * 100).rounded() / 100, unit)
+    }
+
     public func logged(_ amount: FoodAmount) -> MealFood {
         MealFood(foodId: id, name: name, amount: amount, nutrients: nutrients(for: amount))
     }

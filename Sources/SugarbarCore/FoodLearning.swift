@@ -127,10 +127,13 @@ public struct FoodEffect: Equatable, Sendable {
         self.timeFactor = timeFactor
     }
 
-    public var text: String { "\(foodName) \(foodEffectText(carbFactor: carbFactor, timeFactor: timeFactor))" }
+    /// "acts like 1.15× its carbs".
+    public var effect: String { foodEffectText(carbFactor: carbFactor, timeFactor: timeFactor) }
+
+    public var text: String { "\(foodName) \(effect)" }
 
     /// `text` for Claude, with the Food's name marked as the user's own text.
-    var quoted: String { "\(quotedText(foodName, limit: Food.maximumNameLength)) \(foodEffectText(carbFactor: carbFactor, timeFactor: timeFactor))" }
+    var quoted: String { "\(quotedText(foodName, limit: Food.maximumNameLength)) \(effect)" }
 }
 
 public enum FoodAdjustmentPause: Equatable, Sendable {

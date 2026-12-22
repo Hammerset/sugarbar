@@ -30,6 +30,7 @@ struct MealLogView: View {
                         .pickerStyle(.segmented)
                     }
                 }
+                MealFoodsSection(draft: $draft, model: model)
                 reviewSection
                 if mode == .plan {
                     MealPlanSections(
@@ -37,6 +38,7 @@ struct MealLogView: View {
                         suggestion: model.doseSuggestion(carbs: draft.carbsGrams),
                         pendingTherapySuggestions: model.therapySuggestions,
                         doseCoverage: model.doseCoverage,
+                        foodNotes: model.foodDoseNotes(for: draft),
                         penStep: model.settings.dosing.penStep,
                         onLogDose: openDoseLog,
                         onSavePlan: { save(as: .planned) },

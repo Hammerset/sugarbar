@@ -30,7 +30,7 @@ open class GlucoseModel {
     public private(set) var contextNotes: [ContextNote]
     /// How glucose went after each Food, from History; empty until worked out.
     public private(set) var foodLearning: [UUID: FoodLearning] = [:]
-    @ObservationIgnored private var isLearningFoods = false
+    private var isLearningFoods = false
     @ObservationIgnored private var foodsChangedWhileLearning = false
     public private(set) var forecast: Forecast?
     public private(set) var therapyEstimate: TherapyEstimate?

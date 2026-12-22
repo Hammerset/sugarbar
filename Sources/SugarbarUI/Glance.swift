@@ -80,11 +80,20 @@ public struct ForecastCaption: View {
                 Label("Forecast uncertain: trend differs from model", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
             }
+            if !forecast.foodEffects.isEmpty {
+                Label("Forecast counts: \(foodEffects(forecast))", systemImage: "fork.knife")
+                    .foregroundStyle(.secondary)
+            }
         } else if !therapyComplete {
             Text("Enter Therapy Settings to see a forecast.")
                 .foregroundStyle(.tertiary)
         }
     }
+}
+
+private func foodEffects(_ forecast: Forecast) -> String {
+    var seen: Set<String> = []
+    return forecast.foodEffects.map(\.text).filter { seen.insert($0).inserted }.joined(separator: "; ")
 }
 
 public struct AttentionItem: Identifiable, Equatable {

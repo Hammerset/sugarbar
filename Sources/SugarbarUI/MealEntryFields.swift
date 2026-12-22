@@ -15,6 +15,9 @@ public struct MealDraft: Equatable {
     public var fatGrams: Double?
     public var proteinGrams: Double?
     public var energyKcal: Double?
+    public var fibreGrams: Double?
+    /// Nil when the Meal never had any; see `Meal.foods`.
+    public private(set) var foods: [MealFood]?
     public var absorption: AbsorptionSpeed?
     public var carbAbsorption: CarbAbsorption
     public var plannedUnits: Double
@@ -33,6 +36,8 @@ public struct MealDraft: Equatable {
         fatGrams = nil
         proteinGrams = nil
         energyKcal = nil
+        fibreGrams = nil
+        foods = nil
         absorption = nil
         carbAbsorption = .normal
         plannedUnits = 0
@@ -53,6 +58,8 @@ public struct MealDraft: Equatable {
         fatGrams = meal.fatGrams
         proteinGrams = meal.proteinGrams
         energyKcal = meal.energyKcal
+        fibreGrams = meal.fibreGrams
+        foods = meal.foods
         absorption = meal.absorption
         carbAbsorption = meal.carbAbsorption
         if let plan = meal.plan {
@@ -70,6 +77,51 @@ public struct MealDraft: Equatable {
     public mutating func markSaved(_ meal: Meal) {
         editing = meal
     }
+
+    public mutating func add(_ food: Food) {
+        changeFoods { $0.append(food.logged(food.usualAmount)) }
+        if foods?.count == 1, let speed = food.carbAbsorption { carbAbsorption = speed }
+    }
+
+    public mutating func setAmount(_ amount: FoodAmount, of food: Food, at index: Int) {
+        guard amount.value > 0, foods?.indices.contains(index) == true else { return }
+        changeFoods { $0[index] = food.logged(amount) }
+    }
+
+    public mutating func removeFood(at index: Int) {
+        guard foods?.indices.contains(index) == true else { return }
+        changeFoods { $0.remove(at: index) }
+    }
+
+    /// The figures follow the Foods; one that a Food lacks is left for the user, never counted as zero.
+    private mutating func changeFoods(_ change: (inout [MealFood]) -> Void) {
+        var changed = foods ?? []
+        let oldNames = changed.map(\.name).joined(separator: ", ")
+        change(&changed)
+        foods = changed
+        guard !changed.isEmpty else { return }
+        let total = Nutrients.total(changed.map(\.nutrients))
+        if let carbs = total.carbsGrams { carbsGrams = carbs }
+        (fatGrams, proteinGrams, fibreGrams, energyKcal) = (total.fatGrams, total.proteinGrams, total.fibreGrams, total.energyKcal)
+        if summary.isEmpty || summary == oldNames { summary = changed.map(\.name).joined(separator: ", ") }
+    }
+
+    /// The Meal as typed, as one portion of a new Food.
+    public func asFood() -> Food {
+        Food(
+            name: summary == "Meal" ? "" : summary.trimmingCharacters(in: .whitespacesAndNewlines),
+            nutrients: Nutrients(carbsGrams: carbsGrams > 0 ? carbsGrams : nil, fatGrams: fatGrams, proteinGrams: proteinGrams, fibreGrams: fibreGrams, energyKcal: energyKcal),
+            carbAbsorption: carbAbsorption == .normal ? nil : carbAbsorption
+        )
+    }
+
+    /// Links the Meal to the Food just saved from it, keeping the Meal's own figures.
+    public mutating func attach(_ food: Food) {
+        foods = [food.logged(food.usualAmount)]
+        if summary.isEmpty { summary = food.name }
+    }
+
+    public var hasUnknownFoodCarbs: Bool { foods?.contains { $0.nutrients.carbsGrams == nil } == true }
 
     public var isValid: Bool { carbsGrams > 0 && carbsGrams <= maxMealCarbsGrams }
 
@@ -130,7 +182,9 @@ public struct MealDraft: Equatable {
             absorption: absorption,
             carbAbsorption: carbAbsorption,
             state: state,
-            plan: plan
+            plan: plan,
+            fibreGrams: fibreGrams,
+            foods: foods
         )
     }
 }
@@ -150,7 +204,7 @@ public struct MealReviewFields: View {
     public var body: some View {
         LabeledContent("Carbs") {
             HStack {
-                TextField("0", value: $draft.carbsGrams, format: .number.precision(.fractionLength(0)))
+                TextField("0", value: $draft.carbsGrams, format: .number.precision(.fractionLength(0...1)))
                     .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 70)
@@ -161,6 +215,7 @@ public struct MealReviewFields: View {
         }
         gramsRow("Fat", value: $draft.fatGrams)
         gramsRow("Protein", value: $draft.proteinGrams)
+        if draft.fibreGrams != nil || draft.foods != nil { gramsRow("Fibre", value: $draft.fibreGrams) }
         TextField("Description", text: $draft.summary)
         Picker("Absorption", selection: $draft.carbAbsorption) {
             ForEach(CarbAbsorption.allCases, id: \.self) { speed in

@@ -40,6 +40,16 @@ struct SettingsScreen: View {
                     } label: {
                         Label("Dose Settings", systemImage: "syringe")
                     }
+                    NavigationLink {
+                        FoodsView(model: model)
+                    } label: {
+                        Label("Foods", systemImage: "fork.knife")
+                    }
+                    NavigationLink {
+                        ContextNotesView(model: model)
+                    } label: {
+                        Label("Notes", systemImage: "note.text")
+                    }
                 }
                 Section {
                     NavigationLink {

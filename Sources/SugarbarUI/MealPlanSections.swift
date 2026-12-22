@@ -7,6 +7,7 @@ public struct MealPlanSections: View {
     let suggestion: DoseSuggestion
     let pendingTherapySuggestions: [TherapySuggestion]
     let doseCoverage: DoseCoverage?
+    let foodNotes: [FoodDoseNote]
     let penStep: Double
     let onLogDose: () -> Void
     let onSavePlan: () -> Void
@@ -18,6 +19,7 @@ public struct MealPlanSections: View {
         suggestion: DoseSuggestion,
         pendingTherapySuggestions: [TherapySuggestion] = [],
         doseCoverage: DoseCoverage? = nil,
+        foodNotes: [FoodDoseNote] = [],
         penStep: Double,
         onLogDose: @escaping () -> Void,
         onSavePlan: @escaping () -> Void,
@@ -28,6 +30,7 @@ public struct MealPlanSections: View {
         self.suggestion = suggestion
         self.pendingTherapySuggestions = pendingTherapySuggestions
         self.doseCoverage = doseCoverage
+        self.foodNotes = foodNotes
         self.penStep = penStep
         self.onLogDose = onLogDose
         self.onSavePlan = onSavePlan
@@ -38,6 +41,7 @@ public struct MealPlanSections: View {
     public var body: some View {
         Section {
             SuggestedDoseRows(suggestion: suggestion, doseCoverage: doseCoverage, onLogEarlierDose: onLogEarlierDose)
+            FoodDoseNotes(notes: foodNotes)
             ForEach(pendingTherapySuggestions, id: \.quantity) { pending in
                 Label {
                     Text("Not used yet: " + pending.text)
