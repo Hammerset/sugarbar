@@ -15,6 +15,11 @@ struct SettingsScreen: View {
                     } label: {
                         Label("Alerts", systemImage: "bell")
                     }
+                    NavigationLink {
+                        LiveActivitySettingsView(model: model)
+                    } label: {
+                        Label("Lock Screen", systemImage: "lock.iphone")
+                    }
                 }
                 Section("Sensor") {
                     ConnectionRows(

@@ -190,6 +190,28 @@ enum Migrations {
             )
             """,
         ]),
+        (9, [
+            """
+            CREATE TABLE live_activities (
+                account_id bigint NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                device_id text NOT NULL,
+                environment text NOT NULL,
+                frequent_updates boolean NOT NULL,
+                start_token text,
+                may_start boolean NOT NULL,
+                activity_id text,
+                update_token text,
+                started_at timestamptz,
+                start_sent_at timestamptz,
+                sent_fingerprint text,
+                sent_look text,
+                urgent_at timestamptz,
+                last_error text,
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (account_id, device_id)
+            )
+            """,
+        ]),
     ]
 
     /// Applies pending migrations in one transaction; the advisory lock lets several

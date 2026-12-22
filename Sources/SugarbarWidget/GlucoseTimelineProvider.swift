@@ -9,6 +9,7 @@ import WidgetKit
 struct GlucoseTimelineProvider: TimelineProvider {
     private let snapshotStore: GraphSnapshotStore
     private let settingsStore: SettingsStore
+    private let lockScreenStore = LockScreenStateStore()
 
     init(
         snapshotStore: GraphSnapshotStore = UserDefaultsGraphSnapshotStore(),
@@ -36,13 +37,15 @@ struct GlucoseTimelineProvider: TimelineProvider {
             now: now,
             thresholds: thresholds
         )
+        let state = lockScreenState(for: snapshot)
         let entries = schedule.map { scheduled in
             GlucoseEntry(
                 date: scheduled.date,
                 content: scheduled.content,
                 latest: snapshot?.latest,
                 history: snapshot?.history ?? [],
-                thresholds: thresholds
+                thresholds: thresholds,
+                lockScreen: state?.glance(at: scheduled.date)
             )
         }
         completion(Timeline(entries: entries, policy: .never))
@@ -57,6 +60,16 @@ struct GlucoseTimelineProvider: TimelineProvider {
             now: now,
             thresholds: thresholds
         )
-        return GlucoseEntry(date: now, content: content, latest: snapshot?.latest, history: snapshot?.history ?? [], thresholds: thresholds)
+        return GlucoseEntry(
+            date: now, content: content, latest: snapshot?.latest, history: snapshot?.history ?? [], thresholds: thresholds,
+            lockScreen: lockScreenState(for: snapshot)?.glance(at: now)
+        )
+    }
+
+    /// The app writes the snapshot first and this a moment later; one from before the snapshot's Reading is not used.
+    private func lockScreenState(for snapshot: GraphSnapshot?) -> LockScreenState? {
+        guard let state = lockScreenStore.load(), let shown = state.latest?.timestamp else { return nil }
+        if let newest = snapshot?.latest?.timestamp, newest.timeIntervalSince(shown) > 30 { return nil }
+        return state
     }
 }
