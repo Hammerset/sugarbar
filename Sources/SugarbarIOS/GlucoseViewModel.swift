@@ -19,6 +19,7 @@ final class GlucoseViewModel: GlucoseModel {
     private let mealWriter: HealthKitMealWriter
     private let reloadWidgets: () -> Void
     private let mealMirrorQueue: MealMirrorQueue
+    private let lockScreenStore = LockScreenStateStore()
     private var isMirroringMeals = false
 
     init(
@@ -77,8 +78,8 @@ final class GlucoseViewModel: GlucoseModel {
         healthAccess = mealWriter.access
         if !mealMirrorQueue.pending.isEmpty { Task { await mirrorMeals() } }
         Task { await PushRegistration.registerIfNeeded() }
+        publishLockScreen(opened: true)
     }
-
 
     /// Only eaten Meals reach Apple Health; a plan turned into the eaten Meal is written then.
     override func saveMeal(_ meal: Meal) {
@@ -104,7 +105,27 @@ final class GlucoseViewModel: GlucoseModel {
     }
 
     override func glucoseSnapshotChanged() {
+        if !isSignedIn { publishLockScreen() }
         reloadWidgets()
+    }
+
+    override func forecastRefreshed() {
+        publishLockScreen()
+    }
+
+    private func publishLockScreen(opened: Bool = false) {
+        let state = isSignedIn ? lockScreenState(
+            readings: chartSeries(window: .fourHours),
+            sensorActivation: sensorActivation,
+            forecast: forecast,
+            settings: settings,
+            now: now
+        ) : nil
+        if state != lockScreenStore.load() {
+            lockScreenStore.save(state)
+            reloadWidgets()
+        }
+        LiveActivityController.shared.show(state, opened: opened)
     }
 
     @discardableResult

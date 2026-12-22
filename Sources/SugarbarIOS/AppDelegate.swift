@@ -16,6 +16,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             handleBackgroundRefresh(task as! BGAppRefreshTask)
         }
         scheduleBackgroundRefresh()
+        #if DEBUG && targetEnvironment(simulator)
+        if let scenario = LockScreenDemo.scenario {
+            LockScreenDemo.run(scenario)
+            return true
+        }
+        #endif
+        LiveActivityController.shared.observe()
         application.registerForRemoteNotifications()
         return true
     }

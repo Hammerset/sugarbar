@@ -149,6 +149,20 @@ gcloud run services update sugarbar-server --region europe-north1 --update-secre
 
 Then add it to the full deploy command under [Deploy](#deploy) too, or the next deploy with all flags drops it. To turn it off, `--remove-secrets ANTHROPIC_API_KEY`.
 
+## Lock Screen Live Activity
+
+Each alert run also updates the iPhone's Live Activity, after the account's Alerts and apart from them, so a failure here never holds an Alert back. It needs what Alerts by push need (`LIBRE_CREDENTIALS_FILE` and the `APNS_*` settings) and nothing more: the same key works, with the topic `<APNS_TOPIC>.push-type.liveactivity`.
+
+- **Content.** `lockScreenState` in `SugarbarCore`, from `forecastFromHistory` on the server's data: value, trend, 49 five-minute points, on-board figures and forecast, well under ActivityKit's 4 KB. The stale date is when the Reading turns 5 minutes old, and an update expires 2 minutes before that, so a late one is dropped instead of shown.
+- **Priority.** Nothing is sent while nothing changed. A change of Band or state goes out at once at priority 10; otherwise every third minute is priority 10 and the ones between are priority 5, which do not count toward iOS's push budget but may be held back. Without Frequent Updates on the iPhone, priority 10 is every 15 minutes.
+- **Renewal.** At 7.5 hours a push-to-start push starts the next one (once, and never with stale data); the iPhone then registers its token and ends the old one. If no token comes, the old one is taken down at 7 h 55 min, before iOS would leave its last value standing.
+- **Tokens.** Kept per install in `live_activities` (migration 9). A rejected update token is dropped, and nothing new is started until the app registers again.
+
+| Endpoint | |
+|---|---|
+| `POST /v1/push/live-activity` | The iPhone's whole state each time: `{"deviceId": "<uuid>", "environment": "development" \| "production", "frequentUpdates", "startToken"?, "running"?: {"id", "token", "startedAt"}, "mayStart"}`. Returns `{"pushes": bool, "lastError"?}`; `pushes` is false without a LibreLinkUp login file or APNs key. |
+| `DELETE /v1/push/live-activity/<deviceId>` | `{"removed": n}` |
+
 ## Claude (MCP)
 
 `POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server, so Claude Desktop or Claude Code can read everything the apps sync and log Meals and manual Doses. It speaks Streamable HTTP (protocol versions 2025-11-25, 2025-06-18 and 2025-03-26) without the optional SSE stream: one JSON-RPC message per POST, answered with one JSON response; notifications get `202`; `GET` and `DELETE` get `405`; there are no sessions. Locally it takes the same account token as the apps (`Authorization: Bearer …`); a missing or wrong token gets `401` with `WWW-Authenticate: Bearer`, and requests carrying an `Origin` header (browsers) get `403`. With `PUBLIC_URL` set it takes OAuth tokens instead (see [below](#claude-on-the-phone-the-web-and-in-cloud-sessions)).

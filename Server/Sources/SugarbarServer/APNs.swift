@@ -49,8 +49,12 @@ protocol PushSender: Sendable {
     func send(_ message: PushMessage, to device: PushDevice) async -> PushResult
 }
 
+protocol LiveActivitySender: Sendable {
+    func send(_ push: LiveActivityPush, to token: String, environment: PushDevice.Environment) async -> PushResult
+}
+
 /// Token-based (.p8) APNs over HTTP/2.
-final class APNsClient: PushSender {
+final class APNsClient: PushSender, LiveActivitySender {
     static let tokenLifetime: TimeInterval = 50 * 60
     static let expiry: TimeInterval = 30 * 60
 
@@ -72,20 +76,46 @@ final class APNsClient: PushSender {
     }
 
     func send(_ message: PushMessage, to device: PushDevice) async -> PushResult {
-        let host = configuration.host ?? (device.environment == .production ? "api.push.apple.com" : "api.sandbox.push.apple.com")
-        var request = HTTPClientRequest(url: "https://\(host)/3/device/\(device.token)")
+        await post(
+            Self.payload(message, criticalAlerts: configuration.criticalAlerts), to: device.token, environment: device.environment,
+            headers: [
+                ("apns-topic", configuration.topic),
+                ("apns-push-type", "alert"),
+                ("apns-priority", "10"),
+                ("apns-expiration", String(Int(now().addingTimeInterval(Self.expiry).timeIntervalSince1970))),
+                ("apns-collapse-id", message.family),
+            ]
+        )
+    }
+
+    func send(_ push: LiveActivityPush, to token: String, environment: PushDevice.Environment) async -> PushResult {
+        let payload: Data
+        do {
+            payload = try push.payload()
+        } catch {
+            return .failed("cannot encode the Live Activity")
+        }
+        return await post(payload, to: token, environment: environment, headers: [
+            ("apns-topic", configuration.topic + ".push-type.liveactivity"),
+            ("apns-push-type", "liveactivity"),
+            ("apns-priority", push.isUrgent ? "10" : "5"),
+            ("apns-expiration", String(Int(push.expires.timeIntervalSince1970))),
+        ])
+    }
+
+    private func post(
+        _ payload: Data, to token: String, environment: PushDevice.Environment, headers: [(String, String)]
+    ) async -> PushResult {
+        let host = configuration.host ?? (environment == .production ? "api.push.apple.com" : "api.sandbox.push.apple.com")
+        var request = HTTPClientRequest(url: "https://\(host)/3/device/\(token)")
         request.method = .POST
         do {
             request.headers.add(name: "authorization", value: "bearer \(try providerToken())")
         } catch {
             return .failed("cannot sign the APNs token")
         }
-        request.headers.add(name: "apns-topic", value: configuration.topic)
-        request.headers.add(name: "apns-push-type", value: "alert")
-        request.headers.add(name: "apns-priority", value: "10")
-        request.headers.add(name: "apns-expiration", value: String(Int(now().addingTimeInterval(Self.expiry).timeIntervalSince1970)))
-        request.headers.add(name: "apns-collapse-id", value: message.family)
-        request.body = .bytes(ByteBuffer(data: Self.payload(message, criticalAlerts: configuration.criticalAlerts)))
+        for (name, value) in headers { request.headers.add(name: name, value: value) }
+        request.body = .bytes(ByteBuffer(data: payload))
         do {
             let response = try await http.execute(request, timeout: .seconds(15))
             let body = try await response.body.collect(upTo: 64 << 10)

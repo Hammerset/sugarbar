@@ -7,4 +7,5 @@ struct GlucoseEntry: TimelineEntry {
     let latest: Reading?
     let history: [Reading]
     let thresholds: Thresholds
+    var lockScreen: LockScreenGlance?
 }

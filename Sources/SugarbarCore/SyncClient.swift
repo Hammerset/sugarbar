@@ -81,6 +81,14 @@ public struct SyncClient: Sendable {
         let _: StoredCount = try await send("DELETE", "v1/push/devices/\(token)")
     }
 
+    public func registerLiveActivity(_ registration: LiveActivityRegistration) async throws -> LiveActivityReply {
+        try await send("POST", "v1/push/live-activity", body: registration)
+    }
+
+    public func removeLiveActivity(deviceId: String) async throws {
+        let _: StoredCount = try await send("DELETE", "v1/push/live-activity/\(deviceId)")
+    }
+
     /// The server's push status without a full sync, for a poll that is about to decide who alerts.
     public func serverAlertStatus() async throws -> ServerAlertStatus? {
         struct Reply: Decodable { let status: ServerAlertStatus? }

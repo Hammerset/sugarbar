@@ -52,6 +52,10 @@ _Avoid_: predictive alarm, prediction alert.
 An **Alert** or **Early Warning** the **Sync Server** pushes to the iPhone, so it arrives while the app is closed or asleep. The server polls LibreLinkUp itself every minute with its own login, runs the apps' alert logic on its copy of the Readings, Doses, Meals and synced settings, and keeps which Alerts it has raised, so a condition alerts once and then per repeat interval, as in the app. An Alert no device took is tried again on the next run. Time-sensitive for lows, falling fast and urgent highs, like the app's own.
 _Avoid_: remote alarm, push alert.
 
+**Live Activity**:
+The Lock Screen card (and Dynamic Island) on the iPhone: the latest Reading with its Trend, Insulin and Carbs on Board, the last 4 hours and the **Forecast**. Opt-in, off by default, needs **Sync**. The app updates it while open; otherwise the **Sync Server** pushes to it from the glucose it polls for **Server Alerts**. A **Stale** Reading is grey, without a Trend, with "No Recent Data" and its age, and Insulin and Carbs on Board and the Forecast are gone; this happens on the phone, also when pushes stop. Because iOS can take 2 minutes to redraw it, a Reading that would turn Stale within those 2 minutes is shown as Stale already. iOS ends one after 8 hours, so the server starts the next before that (a **Renewal**, announced by a banner). Never names a dose.
+_Avoid_: widget (that is the separate Lock Screen and Home Screen widget, which only changes when the app runs), notification.
+
 **Snooze**:
 A user-chosen window during which no **Alert** is posted. An alert suppressed by a Snooze is not counted as delivered, so it fires once the Snooze ends if still applicable.
 _Avoid_: mute, silence.
@@ -225,6 +229,7 @@ _Avoid_: initial import, onboarding.
 - A **Sensor State** can exist with no current **Reading** (e.g. warm-up).
 - An **Alert** belongs to a family (low, high, heading low, heading high, falling fast). Each family debounces on its own: one alert on entering, one more on escalation, then one per repeat interval; leaving the family resets it.
 - One device posts each **Alert** once. An iPhone registered for **Server Alerts** posts none of its own while the server's status says its last push to that iPhone got through and is less than 20 minutes old; otherwise (server down, its LibreLinkUp login failing, pushes rejected, the token dropped) the iPhone alerts on its own again. Before deciding it asks the server for that status when its copy is more than 5 minutes old, since a background poll does not sync. The Mac never registers for push and always alerts on its own.
+- A **Live Activity** shows the same **Forecast**, **Insulin on Board** and **Carbs on Board** as the app, computed by the same core code on the phone and on the server, and withholds them whenever the app does. One the user swiped away stays away until the app is opened. It is independent of **Server Alerts**: a failure in one does not hold back the other.
 - A **Dose** is independent of any **Reading**; the graph overlays Doses on Readings by time only.
 - Doses are only as fresh as the last **Pen** sync — there is no Staleness notion for them.
 - A **Meal** is independent of any **Reading** or **Dose**; the graph overlays all three by time only.

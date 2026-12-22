@@ -116,11 +116,19 @@ func buildApplication(_ configuration: ServerConfiguration, logger: Logger, clau
     authenticated.get("doses") { request, context in try await Doses.list(request: request, context: context, db: db) }
 
     let pushHTTP = makeGlookoHTTPClient()
-    let sender: PushSender? = try configuration.apns.map { try APNsClient(configuration: $0, http: pushHTTP) }
+    let apns = try configuration.apns.map { try APNsClient(configuration: $0, http: pushHTTP) }
+    let sender: PushSender? = apns
     authenticated.post("push/devices") { request, context in try await PushDevices.register(request: request, context: context, db: db) }
     authenticated.delete("push/devices/:token") { request, context in try await PushDevices.remove(request: request, context: context, db: db) }
     authenticated.get("push/status") { _, context in try await PushDevices.status(context: context, db: db) }
     authenticated.post("push/test") { request, context in try await PushDevices.test(request: request, context: context, db: db, sender: sender) }
+    let pushesGlucose = apns != nil && configuration.libreCredentialsFile != nil
+    authenticated.post("push/live-activity") { request, context in
+        try await LiveActivities.register(request: request, context: context, db: db, pushes: pushesGlucose)
+    }
+    authenticated.delete("push/live-activity/:device") { request, context in
+        try await LiveActivities.remove(request: request, context: context, db: db)
+    }
 
     let limits = RateLimits(db: db)
     let reviews = ClaudeReviews(
@@ -152,6 +160,7 @@ func buildApplication(_ configuration: ServerConfiguration, logger: Logger, clau
             source: LibreLinkUpSource(transport: AsyncHTTPTransport(http: pushHTTP)),
             sender: sender,
             criticalAlerts: configuration.apns?.criticalAlerts ?? false,
+            liveActivities: apns.map { LiveActivities(db: db, sender: $0, logger: logger) },
             logger: logger
         )
         if let secret = configuration.glookoTriggerSecret {

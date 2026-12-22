@@ -562,6 +562,7 @@ open class GlucoseModel {
         )
         recordForecast(forecast, history: historyStore, meals: meals, settings: settings, log: forecastLog, now: now)
         refreshClaudeReview()
+        forecastRefreshed()
     }
 
     // MARK: Claude Review
@@ -695,4 +696,7 @@ open class GlucoseModel {
 
     /// Called after the snapshot the widget reads was replaced.
     open func glucoseSnapshotChanged() {}
+
+    /// Called when the Forecast was made again: after a poll, a change to a Dose, Meal or setting, or a sync.
+    open func forecastRefreshed() {}
 }

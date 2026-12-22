@@ -109,6 +109,19 @@ To log meals, tap **Log Meal** on the Trends screen. The first meal save asks fo
 
 The app polls continuously while in the foreground; it signs in with its own LibreLinkUp credentials (Keychain is app-private, per target) and, on each successful poll, writes the shared App Group snapshot and asks WidgetKit to reload, feeding the Home Screen / Lock Screen widget. In the background it also registers a `BGAppRefreshTask` to top up the snapshot between foreground sessions — iOS gives no guaranteed cadence for this, so treat it as a best-effort bonus, not a reliable refresh (see #27, #31).
 
+#### Lock Screen
+
+**Settings → Lock Screen → Show on the Lock Screen** (off by default, needs [Sync](#sync)) keeps a Live Activity on the Lock Screen and in the Dynamic Island: the value with its trend arrow, insulin and carbs on board, the last 4 hours and the 3-hour forecast. The app updates it while open; the rest of the time the Sync Server pushes to it every minute there is a new Reading ([how](Server/README.md#lock-screen-live-activity)). iOS decides when a push is shown.
+
+- **Old data.** From 5 minutes the value turns grey, the arrow, on-board figures and forecast go, and "No Recent Data" shows with the age. The phone does this itself when pushes stop. iOS marks a Live Activity stale no sooner than 2 minutes after an update (seen in the iOS 27.3 Simulator), so an update whose Reading is already over 3 minutes old is drawn grey at once.
+- **8 hours.** iOS ends a Live Activity after 8 hours. The server starts the next one after 7.5, which iOS announces with a banner; opening the app restarts one older than 2 hours without a banner.
+- **Swiped away**, it stays away until the app is opened. **Force-quit**, the app cannot hand over the next one's push token, so after a renewal it stops updating, and goes grey, until the app is opened.
+- In the iOS Settings app, **Live Activities** and **Frequent Updates** have to be on for Sugarbar. Without Frequent Updates the server spends its push budget more slowly and the card is often out of date.
+
+The rectangular Lock Screen widget shows the same things in one colour, but it only changes when the app runs. WidgetKit's own push updates are not used: iOS gives them a small daily budget and no promised timing.
+
+To see it with made-up glucose, launch a Debug build in the Simulator with `-lockScreenDemo live` (or `stale`, `soonStale`, `low`, `noForecast`, `warmUp`).
+
 The poll interval is fixed at one minute on iOS and has no setting: iOS decides when background refreshes run, so a setting would promise a cadence the phone can't keep.
 
 ## Alerts
@@ -230,8 +243,8 @@ swift test
 | `Sources/SugarbarCore/` | Source-agnostic domain + the LibreLinkUp client (auth, region redirect, fetch, polling, staleness), Glooko response parsing and read windows (shared with the server), the file-backed history store, the sync engine and its client, and the Claude Snapshot text. No AppKit/UIKit. |
 | `Sources/SugarbarUI/` | Shared SwiftUI presentation (band colours, `BarContent` text/glyph/tint, the history chart, alert settings rows, dose and meal entry fields) and notification delivery for alerts, consumed by both app targets. |
 | `Sources/Sugarbar/` | The macOS app: menu-bar item, SwiftUI panel, settings, Log Meal window, view model, app lifecycle. Built by the `Sugarbar` Xcode target. |
-| `Sources/SugarbarIOS/` | The iOS app: sign-in, foreground polling, best-effort `BGAppRefreshTask` background top-up, current-reading screen, meal logging (entry, edit/delete, HealthKit write), App Group snapshot + WidgetKit reload. Built by the `SugarbarIOS` Xcode target. |
-| `Sources/SugarbarWidget/` | The WidgetKit extension: Home Screen (`systemSmall`/`systemMedium`, full colour) and Lock Screen (`accessoryCircular`/`accessoryRectangular`/`accessoryInline`, band conveyed by gauge fill/shape) glucose widgets. Reads the App Group snapshot only — no networking. Built by the `SugarbarWidget` Xcode target, embedded in `SugarbarIOS`. |
+| `Sources/SugarbarIOS/` | The iOS app: sign-in, foreground polling, best-effort `BGAppRefreshTask` background top-up, current-reading screen, meal logging (entry, edit/delete, HealthKit write), App Group snapshot + WidgetKit reload, the Live Activity. Built by the `SugarbarIOS` Xcode target. |
+| `Sources/SugarbarWidget/` | The WidgetKit extension: Home Screen (`systemSmall`/`systemMedium`, full colour) and Lock Screen (`accessoryCircular`/`accessoryRectangular`/`accessoryInline`, band conveyed by gauge fill/shape) glucose widgets, and the Live Activity's views. Reads the App Group snapshot only — no networking. Built by the `SugarbarWidget` Xcode target, embedded in `SugarbarIOS`. |
 | `Tests/SugarbarCoreTests/` | Unit tests for the core, against recorded API responses. |
 | `Server/` | The self-hosted sync server (its own Swift package, Hummingbird + Postgres, shipped as a container). How to run, back up and deploy it: [Server/README.md](Server/README.md). |
 | `packaging/` | `package.sh` (build the macOS `.app`), `Info.plist`/`Sugarbar.entitlements` (macOS), `SugarbarIOS-Info.plist`/`SugarbarIOS.entitlements` (iOS) and `SugarbarWidget-Info.plist`/`SugarbarWidget.entitlements` (widget extension; the iOS app and the widget share the App Group), and `icon/` — the CoreGraphics source that renders `AppIcon.icns`. |
