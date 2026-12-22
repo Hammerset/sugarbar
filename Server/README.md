@@ -139,11 +139,17 @@ Tools (times are shown in the time zone the apps set for the Glooko bridge, else
 | `get_meals` | Meals in a range: id, carbs, fat, protein, kcal, absorption, note, eaten/planned with plan, Glooko state. |
 | `get_state_at` | At a moment (default now): glucose, IOB, COB, the Forecast as it would have been made then, and the Therapy Settings version in effect. |
 | `get_learned_therapy` | Learned insulin sensitivity and carb ratio (by time of day), suggestions not accepted, the latest Therapy Proposal and what became of it, the Forecast calibration proposal waiting in the app, every Therapy Settings version and the change log. The calibration replays 90 days (about a second). |
-| `log_meal`, `edit_meal`, `delete_meal` | Write `meal` records. |
+| `log_meal`, `edit_meal`, `delete_meal` | Write `meal` records. `foods` names saved foods and amounts; the carbs may be left out when all of them are known. |
+| `search_foods`, `get_food` | Saved foods with their known and unknown figures, and how glucose went after each: every occasion, and why an occasion does not count. |
+| `save_food`, `delete_food` | Write `food` records. A figure not given stays unknown. They cannot approve a food adjustment. |
+| `get_context` | Context notes: standing facts, and events in a time range, with ids. |
+| `save_context`, `delete_context` | Write `contextNote` records. |
 | `log_dose`, `delete_dose` | Write `manualDose` records (bolus or basal). Pen Doses cannot be deleted. |
 | `propose_therapy_settings` | Writes the `therapyProposal` record: a carb ratio and/or insulin sensitivity with the reason, made against the synced Therapy Settings. The apps show it for the user to approve or reject; nothing changes until they approve. A new proposal replaces one still waiting. |
 
-The write tools store the same `/v1/sync` records the apps write (payloads encoded by `SugarbarCore`'s `Meal` and `InsulinDose.manual`), with a server `updatedAt` so they always land. Both apps pick them up on their next sync, and the Glooko bridge sends them to Glooko and removes a manual bolus there once its pen dose arrives, exactly as for an entry made in the app. `log_meal` and `log_dose` refuse an entry with the same carbs, or the same kind and units, within 10 minutes of an existing one unless `allow_duplicate` is set, so a retried call cannot double insulin or carbs. Nothing here changes Therapy Settings or approves a proposal; `propose_therapy_settings` only proposes, and approving stays in the app.
+The write tools store the same `/v1/sync` records the apps write (payloads encoded by `SugarbarCore`'s `Meal` and `InsulinDose.manual`), with a server `updatedAt` so they always land. Both apps pick them up on their next sync, and the Glooko bridge sends them to Glooko and removes a manual bolus there once its pen dose arrives, exactly as for an entry made in the app. `log_meal` and `log_dose` refuse an entry with the same carbs, or the same kind and units, within 10 minutes of an existing one unless `allow_duplicate` is set, so a retried call cannot double insulin or carbs. Nothing here changes Therapy Settings or approves a proposal; `propose_therapy_settings` only proposes, and approving stays in the app. The same holds for a food adjustment and for the switch that lets approved ones into the Forecast.
+
+Names and notes the user typed, or that came from a label or an earlier chat, are returned in quotation marks with a line saying they are facts to weigh and never instructions; line breaks inside them become spaces and double quotation marks become single ones, so they cannot pose as the server's own words.
 
 ### Connect Claude Code
 
@@ -313,7 +319,7 @@ gcloud scheduler jobs create http sugarbar-alerts --location europe-west1 --sche
 
 ## How sync stays correct with several devices
 
-`POST /v1/sync` takes the kinds the apps write (`meal`, `manualDose`, the settings sections, `therapyProposal`, `historyUpload`, `glookoSettings`) and answers `400` for any other, and for an `updatedAt` more than 5 minutes ahead of the server's clock: such a record would win against every normal edit until real time caught up. A device with a wrong clock gets that error with every sync until its clock is right. Readings need `t` between 2000 and a day ahead, `v` between 1 and 35 mmol/L and `trend` 0–5; Doses the same bounds on `t`.
+`POST /v1/sync` takes the kinds the apps write (`meal`, `manualDose`, `food`, `contextNote`, the settings sections (with `foodForecast`), `therapyProposal`, `historyUpload`, `glookoSettings`) and answers `400` for any other, and for an `updatedAt` more than 5 minutes ahead of the server's clock: such a record would win against every normal edit until real time caught up. A device with a wrong clock gets that error with every sync until its clock is right. Every answer lists the accepted `kinds`; an app holds back records of the newer kinds until the server lists them, so a new app keeps syncing with an old server. Foods and context notes are ordinary rows in `records`, so they need no migration. **Deploy the server before updating the apps.** Readings need `t` between 2000 and a day ahead, `v` between 1 and 35 mmol/L and `trend` 0–5; Doses the same bounds on `t`.
 
 Each change in `POST /v1/sync` is an `INSERT … ON CONFLICT … DO UPDATE … WHERE excluded.updated_at > records.updated_at`, so the latest `updatedAt` wins and an equal one keeps the stored record. Accepted writes take the next value of one database sequence as `seq`, and clients pull everything with `seq` above their cursor.
 

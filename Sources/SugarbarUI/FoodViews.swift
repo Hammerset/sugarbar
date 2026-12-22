@@ -17,7 +17,7 @@ public struct FoodsView: View {
                     set: { enabled in model.updateSettings { $0.foodForecast.isEnabled = enabled } }
                 ))
             } footer: {
-                Text("Off until you turn it on, and then only for foods whose adjustment you approved. It moves the Forecast, at most 25% on the carbs. Low warnings still come if the plain Forecast predicts a low, and the Suggested Dose never uses it.")
+                Text("Off until you turn it on, and then only for foods whose adjustment you approved. It changes a food's carbs in the Forecast by at most 25%, and how long they take by at most 40%. Low warnings still come if the plain Forecast predicts a low, and the Suggested Dose never uses it.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -303,6 +303,13 @@ public struct MealFoodsSection: View {
                 row(logged, index: index)
             }
             Button("Add a Saved Food…", systemImage: "fork.knife") { isPicking = true }
+                // On the one row that is always there: on the Section they would go on every row, and compete.
+                .sheet(isPresented: $isPicking) {
+                    FoodPicker(model: model) { draft.add($0) }
+                }
+                .sheet(item: $newFood) { food in
+                    FoodEditor(model: model, food: food) { draft.attach($0) }
+                }
             if draft.foods?.isEmpty != false, draft.carbsGrams > 0 {
                 Button("Remember This as a Food…", systemImage: "plus") { newFood = draft.asFood() }
             }
@@ -312,12 +319,6 @@ public struct MealFoodsSection: View {
             if draft.hasUnknownFoodCarbs {
                 Text("The carbs of a food here are unknown, so enter the Meal's carbs yourself.").foregroundStyle(.orange)
             }
-        }
-        .sheet(isPresented: $isPicking) {
-            FoodPicker(model: model) { draft.add($0) }
-        }
-        .sheet(item: $newFood) { food in
-            FoodEditor(model: model, food: food) { draft.attach($0) }
         }
     }
 
@@ -399,9 +400,13 @@ struct FoodDoseNotes: View {
 
     var body: some View {
         ForEach(notes) { note in
-            VStack(alignment: .leading, spacing: 2) {
-                Label("\(note.name): \(note.response)", systemImage: "fork.knife")
-                if let adjustment = note.adjustment { Text(adjustment).foregroundStyle(.secondary) }
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(note.name): \(note.response)")
+                    if let adjustment = note.adjustment { Text(adjustment).foregroundStyle(.secondary) }
+                }
+            } icon: {
+                Image(systemName: "fork.knife")
             }
             .font(.footnote)
         }
