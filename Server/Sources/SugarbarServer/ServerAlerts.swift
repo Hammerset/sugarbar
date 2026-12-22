@@ -24,6 +24,7 @@ actor ServerAlerts: Service {
     private let source: GlucoseSource
     private let sender: PushSender?
     private let criticalAlerts: Bool
+    private let liveActivities: LiveActivities?
     private let interval: Duration
     private let now: @Sendable () -> Date
 
@@ -33,6 +34,7 @@ actor ServerAlerts: Service {
         source: GlucoseSource,
         sender: PushSender?,
         criticalAlerts: Bool = false,
+        liveActivities: LiveActivities? = nil,
         interval: Duration = .seconds(60),
         logger: Logger,
         now: @escaping @Sendable () -> Date = Date.init
@@ -42,6 +44,7 @@ actor ServerAlerts: Service {
         self.source = source
         self.sender = sender
         self.criticalAlerts = criticalAlerts
+        self.liveActivities = liveActivities
         self.interval = interval
         self.logger = logger
         self.now = now
@@ -76,6 +79,8 @@ actor ServerAlerts: Service {
                 try await db.withTransaction(logger: logger) { connection in
                     guard try await self.tryLock(id, on: connection) else { return }
                     try await self.process(accountId: id, login: login)
+                    // After the Alerts, and on its own: nothing that goes wrong here may hold one back.
+                    await self.updateLiveActivities(accountId: id)
                 }
             } catch {
                 logger.error("alert run failed for account", metadata: ["account": "\(id)", "error.type": "\(type(of: error))"])
@@ -90,6 +95,15 @@ actor ServerAlerts: Service {
             return taken
         }
         return false
+    }
+
+    private func updateLiveActivities(accountId: Int64) async {
+        guard let liveActivities else { return }
+        do {
+            try await liveActivities.run(accountId: accountId, sensorActivation: try await load(accountId)?.sensorActivation, now: now())
+        } catch {
+            logger.error("live activity run failed for account", metadata: ["account": "\(accountId)", "error.type": "\(type(of: error))"])
+        }
     }
 
     // MARK: One account

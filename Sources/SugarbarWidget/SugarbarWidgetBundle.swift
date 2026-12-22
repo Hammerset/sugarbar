@@ -5,5 +5,6 @@ import SwiftUI
 struct SugarbarWidgetBundle: WidgetBundle {
     var body: some Widget {
         GlucoseWidget()
+        GlucoseLiveActivity()
     }
 }

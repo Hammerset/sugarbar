@@ -467,6 +467,7 @@ open class GlucoseModel {
             now: now
         )
         recordForecast(forecast, history: historyStore, meals: meals, settings: settings, log: forecastLog, now: now)
+        forecastRefreshed()
     }
 
     private func applySyncedChanges(_ changes: SyncAppliedChanges) {
@@ -506,4 +507,7 @@ open class GlucoseModel {
 
     /// Called after the snapshot the widget reads was replaced.
     open func glucoseSnapshotChanged() {}
+
+    /// Called when the Forecast was made again: after a poll, a change to a Dose, Meal or setting, or a sync.
+    open func forecastRefreshed() {}
 }
