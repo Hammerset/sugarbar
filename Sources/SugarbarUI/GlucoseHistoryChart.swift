@@ -13,6 +13,7 @@ public struct GlucoseHistoryChart: View {
     private let doses: [InsulinDose]
     private let meals: [Meal]
     private let forecast: [ForecastPoint]
+    private let reviewedForecast: [ForecastPoint]
     private let thresholds: Thresholds
     private let latest: Reading?
     private let valueTint: Color
@@ -25,6 +26,7 @@ public struct GlucoseHistoryChart: View {
         doses: [InsulinDose] = [],
         meals: [Meal] = [],
         forecast: [ForecastPoint] = [],
+        reviewedForecast: [ForecastPoint] = [],
         thresholds: Thresholds,
         latest: Reading?,
         valueTint: Color,
@@ -44,6 +46,7 @@ public struct GlucoseHistoryChart: View {
         self.doses = markerBucket.map { aggregateDoses(doses, bucket: $0) } ?? doses
         self.meals = markerBucket.map { aggregateMeals(meals, bucket: $0) } ?? meals
         self.forecast = forecast
+        self.reviewedForecast = reviewedForecast
         self.thresholds = thresholds
         self.latest = latest
         self.valueTint = valueTint
@@ -136,6 +139,16 @@ public struct GlucoseHistoryChart: View {
                 )
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, dash: [4, 4]))
                 .foregroundStyle(Color.primary.opacity(0.7))
+            }
+
+            ForEach(reviewedForecast, id: \.date) { point in
+                LineMark(
+                    x: .value("Time", point.date),
+                    y: .value("mmol/L", point.value),
+                    series: .value("Segment", "reviewed-forecast")
+                )
+                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, dash: [1, 4]))
+                .foregroundStyle(claudeReviewTint)
             }
 
             if let latest {
@@ -333,7 +346,7 @@ public struct GlucoseHistoryChart: View {
             .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
             .foregroundStyle(.secondary.opacity(0.5))
             .annotation(position: .top, spacing: 4, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
-                Text("Forecast ≈ \(formatMmolPerL(point.value)) mmol/L")
+                Text("Forecast ≈ \(formatMmolPerL(point.value))\(reviewedText(at: point.date)) mmol/L")
                     .font(.caption)
                     .fontWeight(.semibold)
                     .foregroundStyle(.secondary)
@@ -356,6 +369,10 @@ public struct GlucoseHistoryChart: View {
         .symbolSize(60)
     }
 
+    private func reviewedText(at date: Date) -> String {
+        reviewedForecast.first { $0.date == date }.map { ", reviewed ≈ \(formatMmolPerL($0.value))" } ?? ""
+    }
+
     private var thresholdLines: [(value: Double, color: Color)] {
         [
             (thresholds.urgentLow, .red),
@@ -368,7 +385,7 @@ public struct GlucoseHistoryChart: View {
     /// Doses and meals sit in a strip below the glucose range so their markers never collide with
     /// the line. A bolus is usually logged at mealtime, so meals get their own row when both exist.
     private var yDomain: ClosedRange<Double> {
-        let values = series.map(\.value) + forecast.map(\.value)
+        let values = series.map(\.value) + forecast.map(\.value) + reviewedForecast.map(\.value)
         let low = min(values.min() ?? thresholds.urgentLow, thresholds.urgentLow) - 0.5
         let high = max(values.max() ?? thresholds.urgentHigh, thresholds.urgentHigh) + 0.5
         return max(0, low - stripHeight)...high
@@ -400,6 +417,7 @@ public struct GlucoseHistoryChart: View {
 private let maxLinePoints = 600
 
 public let mealTint: Color = .orange
+public let claudeReviewTint: Color = .teal
 
 public extension InsulinKind {
     var tint: Color {

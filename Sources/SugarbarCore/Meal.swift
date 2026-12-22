@@ -161,11 +161,16 @@ public struct Meal: Equatable, Sendable, Codable, Identifiable {
     /// The same Meal with the Foods and fibre of `other`.
     func withFoods(of other: Meal) -> Meal { copy(state: state, fibreGrams: other.fibreGrams, foods: other.foods) }
 
-    private func copy(state: MealState, fibreGrams: Double?, foods: [MealFood]?) -> Meal {
+    /// The same Meal absorbing at another speed, for a Claude Review's curve. Never saved.
+    func with(carbAbsorption: CarbAbsorption) -> Meal {
+        copy(state: state, fibreGrams: fibreGrams, foods: foods, carbAbsorption: carbAbsorption)
+    }
+
+    private func copy(state: MealState, fibreGrams: Double?, foods: [MealFood]?, carbAbsorption: CarbAbsorption? = nil) -> Meal {
         Meal(
             id: id, timestamp: timestamp, carbsGrams: carbsGrams, summary: summary, estimatedCarbsGrams: estimatedCarbsGrams,
             fatGrams: fatGrams, proteinGrams: proteinGrams, energyKcal: energyKcal, absorption: absorption,
-            carbAbsorption: carbAbsorption, state: state, plan: plan, fibreGrams: fibreGrams, foods: foods
+            carbAbsorption: carbAbsorption ?? self.carbAbsorption, state: state, plan: plan, fibreGrams: fibreGrams, foods: foods
         )
     }
 

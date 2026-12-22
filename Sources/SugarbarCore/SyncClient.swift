@@ -101,6 +101,21 @@ public struct SyncClient: Sendable {
         return reply.results
     }
 
+    /// Whether this server can ask Claude for a review. False from a server that does not know the question.
+    public func claudeReviewIsAvailable() async throws -> Bool {
+        struct Reply: Decodable { let available: Bool }
+        do {
+            let reply: Reply = try await send("GET", "v1/forecast/review")
+            return reply.available
+        } catch SyncError.server(status: 404, _) {
+            return false
+        }
+    }
+
+    public func claudeReview(_ request: ClaudeReviewRequest) async throws -> ClaudeReviewAnswer {
+        try await send("POST", "v1/forecast/review", body: request, timeout: claudeReviewTimeout + 10)
+    }
+
     private struct StoredCount: Decodable {}
 
     private struct Empty: Encodable {}
@@ -121,13 +136,14 @@ public struct SyncClient: Sendable {
         _ method: String,
         _ path: String,
         query: [URLQueryItem] = [],
-        body: Body?
+        body: Body?,
+        timeout: TimeInterval = 60
     ) async throws -> Response {
         var url = configuration.serverURL.appending(path: path)
         if !query.isEmpty { url.append(queryItems: query) }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 60
+        request.timeoutInterval = timeout
         request.setValue("Bearer \(configuration.token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = try JSONEncoder().encode(body)

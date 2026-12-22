@@ -67,6 +67,8 @@ struct PanelView: View {
             ForecastCaption(forecast: model.forecast, therapyComplete: model.settings.therapy.isComplete)
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
+            ClaudeReviewSection(model: model)
+                .font(.caption)
             details
             if showsDoseEntry {
                 Divider()
@@ -168,6 +170,7 @@ struct PanelView: View {
             doses: model.chartDoses(window: window),
             meals: model.chartMeals(window: window),
             forecast: model.chartForecast(window: window),
+            reviewedForecast: model.chartReviewedForecast(window: window),
             thresholds: thresholds,
             latest: model.latest,
             valueTint: model.content.tint,

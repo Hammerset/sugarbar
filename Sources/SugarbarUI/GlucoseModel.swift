@@ -41,6 +41,11 @@ open class GlucoseModel {
     public private(set) var versionScores: [UUID: ForecastScorecard] = [:]
     public private(set) var isCalibrating = false
     public private(set) var needsEmptyStorageChoice: Bool
+    /// The Claude Review the user asked for, if any. Only the chart and its explanation read it: alerts, the widget
+    /// and the Suggested Dose use `forecast`.
+    public private(set) var claudeReview: ClaudeReviewState = .none
+    /// The Sync Server has an Anthropic key, so a review can be asked for.
+    public private(set) var claudeReviewIsAvailable = false
 
     public let syncSettings: SyncSettingsStore
     public let sync: SyncCoordinator
@@ -55,6 +60,9 @@ open class GlucoseModel {
     private let storageGate: StoreWriteGate
     private let graphSnapshotStore: GraphSnapshotStore
     private let forecastLog: ForecastLogStore
+    private let claudeReviewLog: ClaudeReviewLog
+    private let syncTransport: HTTPTransport
+    @ObservationIgnored private var claudeReviewCheck: (configuration: SyncConfiguration, at: Date)?
     private let client: LibreLinkUpClient
     private let alerter: GlucoseAlerter?
     private var engine: PollingEngine?
@@ -75,7 +83,9 @@ open class GlucoseModel {
         forecastLog: ForecastLogStore = FileForecastLogStore(),
         client: LibreLinkUpClient = LibreLinkUpClient(transport: URLSessionTransport()),
         syncSettings: SyncSettingsStore = SyncSettingsStore(),
-        syncStateStore: SyncStateStore = FileSyncStateStore()
+        syncStateStore: SyncStateStore = FileSyncStateStore(),
+        syncTransport: HTTPTransport = URLSessionTransport(),
+        claudeReviewLog: ClaudeReviewLog = ClaudeReviewLog()
     ) {
         self.platform = platform
         self.credentialStore = credentialStore
@@ -87,6 +97,8 @@ open class GlucoseModel {
         self.storageGate = storageGate
         self.graphSnapshotStore = graphSnapshotStore
         self.forecastLog = forecastLog
+        self.syncTransport = syncTransport
+        self.claudeReviewLog = claudeReviewLog
         self.client = client
         self.alerter = alerter
         self.settings = settingsStore.load()
@@ -106,7 +118,7 @@ open class GlucoseModel {
             notes: noteStore,
             history: historyStore,
             settings: settingsStore,
-            transport: URLSessionTransport()
+            transport: syncTransport
         )
         self.sync = SyncCoordinator(engine: syncEngine, isConfigured: { syncConfiguration() != nil })
         syncEngine.mealsWillChange = { [weak self] in self?.syncedMealsWillChange($0) }
@@ -135,6 +147,12 @@ open class GlucoseModel {
 
     public func chartForecast(window: HistoryWindow) -> [ForecastPoint] {
         window.isMultiDay ? [] : forecast?.displayPoints ?? []
+    }
+
+    /// The reviewed curve, drawn beside the default one.
+    public func chartReviewedForecast(window: HistoryWindow) -> [ForecastPoint] {
+        guard !window.isMultiDay, case let .shown(review, forecast) = claudeReview, !review.changesNothing else { return [] }
+        return forecast.displayPoints
     }
 
     public func claudeSnapshot(window: HistoryWindow, includesQuestion: Bool = false) -> String {
@@ -261,18 +279,22 @@ open class GlucoseModel {
         }
         guard !foods.isEmpty else { return foodLearning = [:] }
         isLearningFoods = true
-        let history = historyStore
-        let (foods, meals, notes, settings) = (foods, meals, contextNotes, settings)
         Task {
-            foodLearning = await Task.detached(priority: .utility) {
-                learnFoods(foods, in: FoodResponseData(history: history, meals: meals, notes: notes, settings: settings, now: Date()))
-            }.value
+            foodLearning = await learnedFoods(priority: .utility)
             isLearningFoods = false
             if foodsChangedWhileLearning {
                 foodsChangedWhileLearning = false
                 learnFromFoods()
             }
         }
+    }
+
+    private func learnedFoods(priority: TaskPriority) async -> [UUID: FoodLearning] {
+        let history = historyStore
+        let (foods, meals, notes, settings) = (foods, meals, contextNotes, settings)
+        return await Task.detached(priority: priority) {
+            learnFoods(foods, in: FoodResponseData(history: history, meals: meals, notes: notes, settings: settings, now: Date()))
+        }.value
     }
 
     /// The only way Settings are written. The change is applied to what is stored, not to the copy a view
@@ -430,6 +452,7 @@ open class GlucoseModel {
         latest = nil
         sensorActivation = nil
         forecast = nil
+        claudeReview = .none
         availableConnections = []
         isSignedIn = libreCredentials() != nil
         if platform.pollsWhileSignedOut {
@@ -496,6 +519,7 @@ open class GlucoseModel {
         await prepareAlerts()
         await alerter?.evaluate(latest: latest, sensorActivation: sensorActivation, forecast: forecast, now: now)
         if includingInsulin {
+            Task { await checkClaudeReviewAvailability() }
             refreshTherapyEstimateIfDue()
         }
         return outcome
@@ -537,6 +561,98 @@ open class GlucoseModel {
             now: now
         )
         recordForecast(forecast, history: historyStore, meals: meals, settings: settings, log: forecastLog, now: now)
+        refreshClaudeReview()
+    }
+
+    // MARK: Claude Review
+
+    /// Why Claude cannot be asked now; nil when it can.
+    public var claudeReviewObstacle: String? {
+        SugarbarCore.claudeReviewObstacle(
+            latest: latest, sensorActivation: sensorActivation, forecast: forecast, therapy: settings.therapy, now: now
+        )
+    }
+
+    public var claudeReviewScore: ClaudeReviewScore? {
+        _ = historyRevision
+        return scoreClaudeReviews(claudeReviewLog.entries, history: historyStore, now: now)
+    }
+
+    /// Sends what matters for the next hours to Claude through the Sync Server. Only ever called by the user's tap.
+    public func askClaudeForReview() async {
+        guard claudeReview != .asking else { return }
+        now = Date()
+        refreshForecast()
+        if let obstacle = claudeReviewObstacle { return claudeReview = .failed(obstacle) }
+        guard let configuration = syncSettings.configuration() else {
+            return claudeReview = .failed("Set up Sync to ask Claude.")
+        }
+        claudeReview = .asking
+        // `foodLearning` can be older than the Readings that have synced since.
+        foodLearning = await learnedFoods(priority: .userInitiated)
+        guard let forecast else { return claudeReview = .failed("There is no Forecast to review now.") }
+        let question = claudeReviewQuestion(
+            history: historyStore, meals: meals, forecast: forecast, settings: settings,
+            foods: foods, foodLearning: foodLearning, notes: contextNotes, now: now
+        )
+        do {
+            let answer = try await SyncClient(configuration: configuration, transport: syncTransport).claudeReview(question.request)
+            now = Date()
+            showClaudeReview(ClaudeReview(answer, to: question))
+        } catch {
+            logDiagnostic("claude review", error)
+            claudeReview = .failed(claudeReviewFailure(error))
+        }
+    }
+
+    public func dismissClaudeReview() {
+        if claudeReview != .asking { claudeReview = .none }
+    }
+
+    private func showClaudeReview(_ review: ClaudeReview) {
+        guard review.isCurrent(history: historyStore, meals: meals, settings: settings, now: now) else {
+            return claudeReview = .failed("Something changed while Claude was looking, so its review no longer fits. Ask again.")
+        }
+        guard let forecast, let reviewed = reviewedForecast(review) else {
+            return claudeReview = .failed(claudeReviewObstacle ?? "There is no Forecast to review now.")
+        }
+        claudeReview = .shown(review, reviewed)
+        if let entry = ClaudeReviewLogEntry(review, standard: forecast, reviewed: reviewed) { claudeReviewLog.append(entry) }
+    }
+
+    /// Follows new Readings, and drops the review once it no longer fits.
+    private func refreshClaudeReview() {
+        guard case let .shown(review, _) = claudeReview else { return }
+        guard now.timeIntervalSince(review.askedAt) < claudeReviewLifetime else {
+            return claudeReview = .failed("Claude's review was half an hour old and is no longer shown.")
+        }
+        guard review.isCurrent(history: historyStore, meals: meals, settings: settings, now: now) else {
+            return claudeReview = .failed("Insulin, meals or settings changed after Claude's review, so it is no longer shown.")
+        }
+        guard forecast != nil, let reviewed = reviewedForecast(review) else {
+            return claudeReview = .failed(claudeReviewObstacle ?? "There is no Forecast to review now.")
+        }
+        claudeReview = .shown(review, reviewed)
+    }
+
+    private func reviewedForecast(_ review: ClaudeReview) -> Forecast? {
+        review.forecast(history: historyStore, meals: meals, sensorActivation: sensorActivation, settings: settings, now: now)
+    }
+
+    /// Asks the server at most every 10 minutes whether it can reach Claude.
+    public func checkClaudeReviewAvailability() async {
+        guard let configuration = syncSettings.configuration() else {
+            claudeReviewCheck = nil
+            claudeReviewIsAvailable = false
+            return
+        }
+        if let last = claudeReviewCheck, last.configuration == configuration, Date().timeIntervalSince(last.at) < 600 { return }
+        claudeReviewCheck = (configuration, Date())
+        do {
+            claudeReviewIsAvailable = try await SyncClient(configuration: configuration, transport: syncTransport).claudeReviewIsAvailable()
+        } catch {
+            claudeReviewCheck = nil
+        }
     }
 
     private func applySyncedChanges(_ changes: SyncAppliedChanges) {
@@ -547,7 +663,7 @@ open class GlucoseModel {
         if changes.settings { settings = settingsStore.load() }
         refreshForecast()
         if !changes.meals.isEmpty || changes.settings { recomputeTherapyEstimate() } else { refreshTherapyEstimateIfDue() }
-        if changes.personal { learnFromFoods() }
+        if changes.personal || !changes.meals.isEmpty || changes.settings { learnFromFoods() }
         syncedChangesApplied(changes)
     }
 

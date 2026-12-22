@@ -70,7 +70,7 @@ public func personalContextLines(
         lines += items.prefix(limit).map { "- " + line($0) }
         if items.count > limit { lines.append("- and \(items.count - limit) more") }
     }
-    list("Good to know:", standing) { contextNoteLine($0, format: format) }
+    list("Standing notes:", standing) { contextNoteLine($0, format: format) }
     list("Events:", events) { contextNoteLine($0, format: format) }
     list("Foods and how glucose went after them:", known) { food in
         var text = foodFactsLine(food) + "."
