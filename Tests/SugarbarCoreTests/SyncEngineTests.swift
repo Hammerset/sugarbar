@@ -213,7 +213,7 @@ import Testing
         #expect(phone.applied.contains { $0.settings })
     }
 
-    @Test func onFirstContactTheServersSettingsWinOverLocalOnes() async throws {
+    @Test func onFirstContactDifferentTherapyIsTheUsersChoice() async throws {
         let mac = device()
         var macSettings = Settings.default
         macSettings.therapy = realTherapy
@@ -225,6 +225,8 @@ import Testing
         phoneSettings.therapy = TherapySettings(insulinSensitivity: 3, carbRatio: 12)
         phone.settings.save(phoneSettings)
         try await phone.sync()
+        #expect(phone.engine.status.conflicts.map(\.kind) == [.therapy])
+        phone.engine.resolveConflict(.therapy, keeping: .server)
         #expect(phone.settings.load().therapy == realTherapy)
     }
 

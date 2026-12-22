@@ -35,6 +35,7 @@ struct Change: Codable, Equatable {
     var deleted = false
     var payload: JSONValue? = .object([:])
     var seq: Int64?
+    var base: String?
 }
 
 struct SyncReply: Decodable {
@@ -43,6 +44,7 @@ struct SyncReply: Decodable {
     let changes: [Change]
     let reset: Bool?
     let kinds: [String]?
+    let refused: [Change]?
 }
 
 struct ReadingsReply: Decodable {

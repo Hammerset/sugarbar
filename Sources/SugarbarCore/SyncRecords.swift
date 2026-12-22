@@ -178,26 +178,7 @@ struct SyncLocalRecords {
 
     private func applySettings(_ remote: [RemoteRecord], of kind: SyncKind) -> [String: String?] {
         guard let record = remote.last(where: { $0.id == SyncKind.settingsRecordId }), let payload = record.payload else { return [:] }
-        var updated = settings.load()
-        do {
-            switch kind {
-            case .thresholds:
-                let thresholds = try payload.decode(Thresholds.self)
-                guard thresholds.isValid else { return [:] }
-                updated.thresholds = thresholds
-            case .therapy:
-                let therapy = try payload.decode(TherapySettings.self)
-                guard therapy.isValid else { return [:] }
-                updated.therapy = therapy
-            case .dosing: updated.dosing = try payload.decode(DosingSettings.self)
-            case .alerts: updated.alerts = try payload.decode(AlertSettings.self)
-            case .therapyLearning: updated.therapyLearning = try payload.decode(TherapyLearning.self)
-            case .therapyProposal: updated.therapyProposal = try payload.decode(TherapyProposalRecord.self).proposal
-            case .meal, .manualDose, .food, .contextNote: return [:]
-            }
-        } catch {
-            return [:]
-        }
+        guard let updated = settings.load().replacing(kind, with: payload) else { return [:] }
         settings.save(updated)
         return [record.id: settingsRecord(kind, of: settings.load())?.fingerprint]
     }

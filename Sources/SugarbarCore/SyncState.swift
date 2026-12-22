@@ -13,7 +13,7 @@ public enum SyncKind: String, CaseIterable, Codable, Sendable {
     case food
     case contextNote
 
-    var isSettings: Bool { ![.meal, .manualDose, .food, .contextNote].contains(self) }
+    public var isSettings: Bool { ![.meal, .manualDose, .food, .contextNote].contains(self) }
 
     /// A Sync Server from before these kinds refuses a whole request that carries one, so they wait
     /// in the outbox until the server says it stores them.
@@ -32,6 +32,11 @@ struct SyncIndexEntry: Codable, Equatable, Sendable {
     var fingerprint: String?
     /// The local copy went missing without being deleted here: the server's copy is taken back as it is.
     var lost: Bool?
+    /// For settings: the server's version the local copy comes from, and what it held.
+    var confirmed: SyncStamp?
+    var confirmedPayload: JSONValue?
+    /// For settings: local versions sent without an answer yet; the server may have any of them.
+    var sent: [SyncStamp]?
 
     var isLost: Bool { lost == true }
 }
@@ -72,6 +77,8 @@ public struct SyncState: Codable, Equatable, Sendable {
     var serverAlerts: ServerAlertStatus?
     /// The kinds the server said it stores; nil from one that does not say.
     var serverKinds: Set<String>?
+    /// Settings waiting for the user to pick between this device's values and the server's.
+    var settingsConflicts: [SyncKind: SettingsConflict]?
     /// Matches the token left beside the local settings for as long as that store has not been wiped.
     var settingsMarker: String?
     public internal(set) var lastSync: Date?
@@ -87,7 +94,9 @@ public struct SyncState: Codable, Equatable, Sendable {
     /// The queued changes this server takes.
     var sendable: [SyncChange] {
         outbox.filter { change in
-            guard SyncKind(rawValue: change.kind)?.needsServerSupport == true else { return true }
+            guard let kind = SyncKind(rawValue: change.kind) else { return true }
+            if settingsConflicts?[kind] != nil { return false }
+            guard kind.needsServerSupport else { return true }
             return serverKinds?.contains(change.kind) == true
         }
     }

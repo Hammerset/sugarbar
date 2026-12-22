@@ -19,6 +19,8 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
     /// Kinds this server stores; one from before Foods refuses the rest and does not name any.
     var isFromBeforeFoods = false
     private static let kindsBeforeFoods = SyncKind.allCases.filter { !$0.needsServerSupport }.map(\.rawValue) + [GlookoBridgeInfo.settingsKind]
+    /// Checks what version a change was made from; a server from before that does not.
+    var checksBase = true
     /// Every request throws as if offline.
     var isOffline = false
     /// The next n requests are processed, then the response is lost.
@@ -103,21 +105,28 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
             }
             let kinds = isFromBeforeFoods ? nil : SyncKind.allCases.map(\.rawValue)
             let cursorIsAhead = request.cursor > seq
+            var refused: [SyncChange] = []
             for change in request.changes {
                 let key = "\(change.kind)/\(change.id)"
+                if checksBase, let base = change.base, let stored = records[key], stored.change.updatedAt != change.updatedAt || stored.change.payload != change.payload,
+                   stored.change.updatedAt != base || change.updatedAt <= base {
+                    refused.append(stored.change)
+                    continue
+                }
                 if let stored = records[key], change.updatedAt <= stored.change.updatedAt { continue }
                 seq += 1
                 var kept = change
                 kept.payload = change.deleted ? .object([:]) : change.payload
                 kept.seq = seq
+                kept.base = nil
                 records[key] = Stored(change: kept, seq: seq)
             }
             if cursorIsAhead {
-                return HTTPResponse(status: 200, body: try encoder.encode(SyncResponse(cursor: request.cursor, hasMore: false, changes: [], reset: true, kinds: kinds)))
+                return HTTPResponse(status: 200, body: try encoder.encode(SyncResponse(cursor: request.cursor, hasMore: false, changes: [], reset: true, kinds: kinds, refused: refused.isEmpty ? nil : refused)))
             }
             let newer = records.values.filter { $0.seq > request.cursor }.sorted { $0.seq < $1.seq }
             let page = Array(newer.prefix(500))
-            let response = SyncResponse(cursor: page.last?.seq ?? request.cursor, hasMore: newer.count > page.count, changes: page.map(\.change), kinds: kinds)
+            let response = SyncResponse(cursor: page.last?.seq ?? request.cursor, hasMore: newer.count > page.count, changes: page.map(\.change), kinds: kinds, refused: refused.isEmpty ? nil : refused)
             return HTTPResponse(status: 200, body: try encoder.encode(response))
         case ("POST", "/v1/readings"):
             let incoming = try JSONDecoder().decode(ReadingsBody.self, from: body).readings
