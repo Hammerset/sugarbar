@@ -15,6 +15,7 @@ struct TherapySettingsView: View {
 
     var body: some View {
         Form {
+            SettingsConflictSections(model: model, kinds: [.therapy])
             if let proposal = model.therapyProposal {
                 Section {
                     TherapyProposalRows(
@@ -53,6 +54,7 @@ struct TherapySettingsView: View {
                         Text(error).foregroundStyle(.red)
                     }
                     Text(TherapySettingsFields.note)
+                    SettingsHomeLine(coordinator: model.sync)
                 }
             }
             Section {
@@ -117,6 +119,8 @@ struct TherapySettingsView: View {
                 TherapyChangeLogRows(changes: model.settings.therapyLearning.changes)
             }
         }
+        // Changed by Sync or a pick while this was open: saving the copy it opened with would undo that.
+        .onChange(of: model.settings.therapy) { _, saved in therapy = saved }
         .navigationTitle("Therapy Settings")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()

@@ -50,6 +50,16 @@ struct SettingsScreen: View {
                     } label: {
                         Label("Pens", systemImage: "wave.3.right.circle")
                     }
+                    NavigationLink {
+                        FoodsView(model: model)
+                    } label: {
+                        Label("Foods", systemImage: "fork.knife")
+                    }
+                    NavigationLink {
+                        ContextNotesView(model: model)
+                    } label: {
+                        Label("Notes", systemImage: "note.text")
+                    }
                 }
                 Section {
                     NavigationLink {

@@ -49,6 +49,8 @@ Without Docker: `DATABASE_URL=postgres://… swift run sugarbar-server`.
 | `APNS_TOPIC` | `com.sugarbar.Sugarbar` | The iPhone app's bundle id. |
 | `APNS_HOST` | per token | Sends every push to this host. Set `api.sandbox.push.apple.com` for a sandbox-only key; unset, each token goes to the sandbox or production host by the environment its app registered. |
 | `APNS_CRITICAL_ALERTS` | unset | `1` sends urgent lows as Critical Alerts. Only once Apple has granted the app that entitlement; until then they go out time-sensitive. |
+| `ANTHROPIC_API_KEY` | unset | Lets the apps ask Claude to [review a Forecast](#claude-reviews). Without it the apps do not show the button and nothing goes to Anthropic. |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Only for pointing reviews at a stand-in in tests. |
 | `GLOOKO_SIGN_IN_URL` | `https://my.glooko.com/users/sign_in?locale=en-GB` | Only for pointing the bridge at a fake Glooko in tests. |
 
 Migrations run at startup (table `schema_migrations`), so a new version upgrades the schema by itself.
@@ -126,6 +128,28 @@ iOS gives an app no reliable time in the background, so overnight lows would be 
 | `GET /v1/push/status` | The `serverAlerts/status` payload, `{"status": {...} | null}`, without a sync. |
 | `POST /v1/push/test` | Pushes a test alert to every device of the account: `{"results": [{"device", "result"}]}`; `503` without APNs configured. |
 
+## Claude reviews
+
+Optional. With `ANTHROPIC_API_KEY` set, the apps show **Ask Claude to Review Forecast**; what it does is in the [app README](../README.md#claude-review). **Each review sends health data to Anthropic**: recent glucose, insulin and meals, therapy settings, and the foods and notes that matter for the next hours, without name, account or record ids. The server keeps none of it and logs only the status, stop reason and token counts.
+
+| Endpoint | |
+|---|---|
+| `GET /v1/forecast/review` | `{"available": true \| false}` |
+| `POST /v1/forecast/review` | `{"context": "…", "meals": [{"label": "M1", "speed": "normal"}]}` → `{"summary", "insulinEffect", "meals", "model"}`. `503` without a key or when Claude is busy, `502` when Anthropic refuses the key or the answer is unusable, `504` after 90 seconds, `429` after 20 in an hour per account. |
+
+It uses Claude Sonnet 5.6 (`claude-sonnet-5-6`, $2 per million input tokens and $10 per million output in December 2026), so expect a few cents or less per review. If Claude's safety checks decline a request, Anthropic may answer with another Sonnet (`fallbacks`); the answer names the model.
+
+To turn it on, create a key in the [Claude Console](https://platform.claude.com) and give it a spending limit there. Locally, put it in the server's environment. On Cloud Run, keep it in Secret Manager (the first command reads the key from the terminal, so it stays out of the shell history):
+
+```sh
+read -rs KEY && printf %s "$KEY" | gcloud secrets create sugarbar-anthropic-key --data-file=-; unset KEY
+gcloud secrets add-iam-policy-binding sugarbar-anthropic-key --role roles/secretmanager.secretAccessor \
+  --member serviceAccount:sugarbar-run@sugarbar-hammerset.iam.gserviceaccount.com
+gcloud run services update sugarbar-server --region europe-north1 --update-secrets ANTHROPIC_API_KEY=sugarbar-anthropic-key:1
+```
+
+Then add it to the full deploy command under [Deploy](#deploy) too, or the next deploy with all flags drops it. To turn it off, `--remove-secrets ANTHROPIC_API_KEY`.
+
 ## Lock Screen Live Activity
 
 Each alert run also updates the iPhone's Live Activity, after the account's Alerts and apart from them, so a failure here never holds an Alert back. It needs what Alerts by push need (`LIBRE_CREDENTIALS_FILE` and the `APNS_*` settings) and nothing more: the same key works, with the topic `<APNS_TOPIC>.push-type.liveactivity`.
@@ -154,11 +178,17 @@ Tools (times are shown in the time zone the apps set for the Glooko bridge, else
 | `get_meals` | Meals in a range: id, carbs, fat, protein, kcal, absorption, note, eaten/planned with plan, Glooko state. |
 | `get_state_at` | At a moment (default now): glucose, IOB, COB, the Forecast as it would have been made then, and the Therapy Settings version in effect. |
 | `get_learned_therapy` | Learned insulin sensitivity and carb ratio (by time of day), suggestions not accepted, the latest Therapy Proposal and what became of it, the Forecast calibration proposal waiting in the app, every Therapy Settings version and the change log. The calibration replays 90 days (about a second). |
-| `log_meal`, `edit_meal`, `delete_meal` | Write `meal` records. |
+| `log_meal`, `edit_meal`, `delete_meal` | Write `meal` records. `foods` names saved foods and amounts; the carbs may be left out when all of them are known. |
+| `search_foods`, `get_food` | Saved foods with their known and unknown figures, and how glucose went after each: every occasion, and why an occasion does not count. |
+| `save_food`, `delete_food` | Write `food` records. Figures are per 100 g unless the weight is not known. A figure not given stays unknown. |
+| `get_context` | Context notes: standing facts, and events in a time range, with ids. |
+| `save_context`, `delete_context` | Write `contextNote` records. |
 | `log_dose`, `delete_dose` | Write `manualDose` records (bolus or basal). Pen Doses cannot be deleted. |
 | `propose_therapy_settings` | Writes the `therapyProposal` record: a carb ratio and/or insulin sensitivity with the reason, made against the synced Therapy Settings. The apps show it for the user to approve or reject; nothing changes until they approve. A new proposal replaces one still waiting. |
 
 The write tools store the same `/v1/sync` records the apps write (payloads encoded by `SugarbarCore`'s `Meal` and `InsulinDose.manual`), with a server `updatedAt` so they always land. Both apps pick them up on their next sync, and the Glooko bridge sends them to Glooko and removes a manual bolus there once its pen dose arrives, exactly as for an entry made in the app. `log_meal` and `log_dose` refuse an entry with the same carbs, or the same kind and units, within 10 minutes of an existing one unless `allow_duplicate` is set, so a retried call cannot double insulin or carbs. Nothing here changes Therapy Settings or approves a proposal; `propose_therapy_settings` only proposes, and approving stays in the app.
+
+Names and notes the user typed, or that came from a label or an earlier chat, are returned in quotation marks with a line saying they are facts to weigh and never instructions; line breaks inside them become spaces and double quotation marks become single ones, so they cannot pose as the server's own words.
 
 ### Connect Claude Code
 
@@ -328,9 +358,9 @@ gcloud scheduler jobs create http sugarbar-alerts --location europe-west1 --sche
 
 ## How sync stays correct with several devices
 
-`POST /v1/sync` takes the kinds the apps write (`meal`, `manualDose`, `penDose`, `pen`, the settings sections, `therapyProposal`, `historyUpload`, `glookoSettings`) and answers `400` for any other, and for an `updatedAt` more than 5 minutes ahead of the server's clock: such a record would win against every normal edit until real time caught up. A device with a wrong clock gets that error with every sync until its clock is right. Readings need `t` between 2000 and a day ahead, `v` between 1 and 35 mmol/L and `trend` 0–5; Doses the same bounds on `t`.
+`POST /v1/sync` takes the kinds the apps write (`meal`, `manualDose`, `penDose`, `pen`, `food`, `contextNote`, the settings sections, `therapyProposal`, `historyUpload`, `glookoSettings`) and answers `400` for any other, and for an `updatedAt` more than 5 minutes ahead of the server's clock: such a record would win against every normal edit until real time caught up. A device with a wrong clock gets that error with every sync until its clock is right. Every answer lists the accepted `kinds`; an app holds back records of the newer kinds until the server lists them, so a new app keeps syncing with an old server. Pens, scanned Doses, Foods and context notes are ordinary rows in `records`, so they need no migration. **Deploy the server before updating the apps.** Readings need `t` between 2000 and a day ahead, `v` between 1 and 35 mmol/L and `trend` 0–5; Doses the same bounds on `t`.
 
-Each change in `POST /v1/sync` is an `INSERT … ON CONFLICT … DO UPDATE … WHERE excluded.updated_at > records.updated_at`, so the latest `updatedAt` wins and an equal one keeps the stored record. Accepted writes take the next value of one database sequence as `seq`, and clients pull everything with `seq` above their cursor.
+Each change in `POST /v1/sync` is an `INSERT … ON CONFLICT … DO UPDATE … WHERE excluded.updated_at > records.updated_at`, so the latest `updatedAt` wins and an equal one keeps the stored record. A change may carry `base`, the `updatedAt` of the version it was made from (1970 for none); the apps send it with settings. If another version is stored by then, the change is left out and the stored record comes back under `refused`, so a device that was offline cannot overwrite newer Therapy Settings. The rest of the request is stored as usual, and changes without `base` (older apps) work as before. Accepted writes take the next value of one database sequence as `seq`, and clients pull everything with `seq` above their cursor.
 
 A sequence hands out numbers at call time, not at commit, so with two writers at once `seq` 11 could become visible before `seq` 10 commits; a reader would move its cursor to 11 and never see 10. Writers for one account therefore hold `pg_advisory_xact_lock` until they commit: within an account, `seq`s are committed in the order they were taken, and a reader that sees one also sees every lower one. Different accounts don't wait for each other, and readers never wait. Reading uploads take a second per-account lock, so two devices backfilling at once cannot both store the same Reading.
 

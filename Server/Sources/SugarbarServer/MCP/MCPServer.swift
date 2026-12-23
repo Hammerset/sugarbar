@@ -1,4 +1,5 @@
 import Foundation
+import SugarbarCore
 
 struct MCPServer {
     let data: AccountData
@@ -11,7 +12,10 @@ struct MCPServer {
     Pen Doses appear only after the pen is scanned in Sugarbar or synced to Glooko; a manual Dose stands in until then and is dropped once its pen Dose arrives. \
     Writing tools change the user's real records on every device and in Glooko: only log what the user asked to log. \
     Therapy settings and calibration proposals are read-only here: `propose_therapy_settings` only proposes a carb ratio or \
-    insulin sensitivity, and the user approves or rejects it in the app.
+    insulin sensitivity, and the user approves or rejects it in the app. \
+    Sugarbar also remembers the user's foods (`search_foods`, with nutrients and how glucose went after them) and context such as \
+    illness or exercise (`get_context`). Look a food up before asking for its nutrients or estimating a dose for it. \
+    \(personalTextNotice)
     """
 
     func handle(method: String, params: [String: JSONValue]) async throws -> JSONValue {
@@ -99,6 +103,17 @@ enum Schema {
 
     static func number(_ description: String) -> JSONValue {
         .object(["type": .string("number"), "description": .string(description)])
+    }
+
+    static func array(_ description: String, of items: JSONValue) -> JSONValue {
+        .object(["type": .string("array"), "description": .string(description), "items": items])
+    }
+
+    static func object(_ properties: [String: JSONValue], required: [String]) -> JSONValue {
+        .object([
+            "type": .string("object"), "properties": .object(properties),
+            "required": .array(required.map(JSONValue.string)), "additionalProperties": .bool(false),
+        ])
     }
 
     static func boolean(_ description: String) -> JSONValue {

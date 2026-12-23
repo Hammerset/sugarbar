@@ -19,6 +19,9 @@ public func claudeSnapshot(
     forecast: Forecast?,
     forecastReview: ForecastReview?,
     settings: Settings,
+    foods: [Food] = [],
+    foodLearning: [UUID: FoodLearning] = [:],
+    notes: [ContextNote] = [],
     suggestions: [TherapySuggestion],
     window: HistoryWindow,
     now: Date,
@@ -36,6 +39,9 @@ public func claudeSnapshot(
         forecast: forecast,
         forecastReview: forecastReview,
         settings: settings,
+        foods: foods,
+        foodLearning: foodLearning,
+        notes: notes,
         suggestions: suggestions,
         window: window,
         now: now,
@@ -53,6 +59,9 @@ public func claudeSnapshot(
     forecast: Forecast?,
     forecastReview: ForecastReview?,
     settings: Settings,
+    foods: [Food] = [],
+    foodLearning: [UUID: FoodLearning] = [:],
+    notes: [ContextNote] = [],
     suggestions: [TherapySuggestion],
     window: HistoryWindow,
     now: Date = Date(),
@@ -68,6 +77,9 @@ public func claudeSnapshot(
         forecast: forecast,
         forecastReview: forecastReview,
         settings: settings,
+        foods: foods,
+        foodLearning: foodLearning,
+        notes: notes,
         suggestions: suggestions,
         window: window,
         now: now,
@@ -85,6 +97,9 @@ private struct SnapshotBuilder {
     let forecast: Forecast?
     let forecastReview: ForecastReview?
     let settings: Settings
+    let foods: [Food]
+    let foodLearning: [UUID: FoodLearning]
+    let notes: [ContextNote]
     let suggestions: [TherapySuggestion]
     let window: HistoryWindow
     let now: Date
@@ -109,7 +124,8 @@ private struct SnapshotBuilder {
     }
 
     func build() -> String {
-        [header(), current(), glucose(), insulin(), food(), onBoard(), therapySection()]
+        [header(), current(), glucose(), insulin(), food(), personalContext(), onBoard(), therapySection()]
+            .compactMap(\.self)
             .joined(separator: "\n\n") + "\n"
     }
 
@@ -308,6 +324,13 @@ private struct SnapshotBuilder {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    private func personalContext() -> String? {
+        personalContextLines(
+            notes: notes, foods: foods, learning: foodLearning, meals: eaten + planned,
+            span: viewStart...now, now: now, format: { format($0, "EEE yyyy-MM-dd HH:mm") }
+        ).map { (["## Personal context"] + $0).joined(separator: "\n") }
     }
 
     private func planDetail(_ meal: Meal) -> String {

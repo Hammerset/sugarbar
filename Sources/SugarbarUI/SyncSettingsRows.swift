@@ -18,7 +18,7 @@ public struct SyncSettingsRows: View {
         _hasToken = State(initialValue: store.hasToken)
     }
 
-    public static let footer = "Your Meals, Doses, Readings and settings go to the server you configure. The access token stays in this device's Keychain; sign-ins, API keys and poll cadence are never sent. Insulin and readings from Glooko arrive through the server, which holds the Glooko sign-in."
+    public static let footer = "Your Meals, Doses, Readings, Foods, notes and settings go to the server you configure, whose settings are the ones that count. The access token stays in this device's Keychain; sign-ins, the sensor followed and the poll interval stay on this device. Insulin and readings from Glooko arrive through the server, which holds the Glooko sign-in."
 
     public var body: some View {
         Toggle("Sync with a server", isOn: $isEnabled)
@@ -49,6 +49,11 @@ public struct SyncSettingsRows: View {
         if let saveError {
             Text(saveError).font(.caption).foregroundStyle(.red)
         }
+        if !isEnabled {
+            Label("Settings, Foods and notes are kept on this device only and can differ from your other devices.", systemImage: "exclamationmark.icloud")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
         if isEnabled, hasToken, SyncConfiguration.serverURL(from: store.serverURLText) != nil {
             HStack {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -68,6 +73,7 @@ public struct SyncSettingsRows: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            SettingsHomeLine(coordinator: coordinator)
             GlookoBridgeRows(coordinator: coordinator)
         }
     }

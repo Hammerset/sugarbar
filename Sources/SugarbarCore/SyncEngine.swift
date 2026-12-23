@@ -7,12 +7,21 @@ public struct SyncStatus: Equatable, Sendable {
     public var lastError: String?
     /// The Sync Server is too old to take pen scans: they stay on this device until it is updated.
     public var serverLacksPens: Bool
+    /// Settings changed here that the server does not have yet.
+    public var pendingSettings: [SyncKind]
+    /// Settings that differ from the server's and need the user to pick.
+    public var conflicts: [SettingsConflict]
 
-    public init(lastSync: Date? = nil, pendingCount: Int = 0, lastError: String? = nil, serverLacksPens: Bool = false) {
+    public init(
+        lastSync: Date? = nil, pendingCount: Int = 0, lastError: String? = nil, serverLacksPens: Bool = false,
+        pendingSettings: [SyncKind] = [], conflicts: [SettingsConflict] = []
+    ) {
         self.lastSync = lastSync
         self.pendingCount = pendingCount
         self.lastError = lastError
         self.serverLacksPens = serverLacksPens
+        self.pendingSettings = pendingSettings
+        self.conflicts = conflicts
     }
 }
 
@@ -22,20 +31,25 @@ public struct SyncAppliedChanges: Equatable, Sendable {
     public var history = false
     public var settings = false
     public var glooko = false
+    /// Foods or Context Notes.
+    public var personal = false
 
-    public init(meals: Set<UUID> = [], history: Bool = false, settings: Bool = false, glooko: Bool = false) {
+    public init(meals: Set<UUID> = [], history: Bool = false, settings: Bool = false, glooko: Bool = false, personal: Bool = false) {
         self.meals = meals
         self.history = history
         self.settings = settings
         self.glooko = glooko
+        self.personal = personal
     }
 
-    public var isEmpty: Bool { meals.isEmpty && !history && !settings && !glooko }
+    public var isEmpty: Bool { meals.isEmpty && !history && !settings && !glooko && !personal }
 }
 
 /// Local-first sync with a Sync Server. Local edits are found by comparing each record with what this
 /// device last synced (so every write path is covered), queued in a durable outbox, and pushed with
-/// `POST /v1/sync`, which also pulls everything after the cursor. Latest `updatedAt` wins per record.
+/// `POST /v1/sync`, which also pulls everything after the cursor. Latest `updatedAt` wins per record,
+/// except for settings: there the server's copy is the one that counts, a change says which version it was
+/// made from, and two changes made apart are merged or put to the user, never dropped silently.
 /// With no configuration it does nothing at all.
 @MainActor
 public final class SyncEngine {
@@ -51,7 +65,6 @@ public final class SyncEngine {
     private let recordBatchSize: Int
     private let readingBatchSize: Int
     private var state: SyncState?
-    private var serverLacksPens = false
 
     static let historyDays: TimeInterval = 90 * 86400
     static let downloadOverlap: TimeInterval = 3 * 3600
@@ -63,6 +76,8 @@ public final class SyncEngine {
         configuration: @escaping () -> SyncConfiguration?,
         stateStore: SyncStateStore,
         meals: MealStore,
+        foods: FoodStore,
+        notes: ContextNoteStore,
         history: HistoryStore,
         settings: SettingsStore,
         transport: HTTPTransport,
@@ -72,7 +87,7 @@ public final class SyncEngine {
     ) {
         self.configuration = configuration
         self.stateStore = stateStore
-        self.local = SyncLocalRecords(meals: meals, history: history, settings: settings)
+        self.local = SyncLocalRecords(meals: meals, foods: foods, notes: notes, history: history, settings: settings)
         self.history = history
         self.transport = transport
         self.now = now
@@ -82,7 +97,14 @@ public final class SyncEngine {
 
     public var status: SyncStatus {
         let state = state ?? stateStore.load()
-        return SyncStatus(lastSync: state?.lastSync, pendingCount: state?.pendingCount ?? 0, lastError: state?.lastError, serverLacksPens: serverLacksPens)
+        let conflicts = state?.settingsConflicts ?? [:]
+        return SyncStatus(
+            lastSync: state?.lastSync, pendingCount: state?.pendingCount ?? 0, lastError: state?.lastError, serverLacksPens: state?.serverLacksPens ?? false,
+            pendingSettings: SyncKind.allCases.filter { kind in
+                kind.isSettings && conflicts[kind] == nil && state?.outbox.contains { $0.kind == kind.rawValue } == true
+            },
+            conflicts: SyncKind.allCases.compactMap { conflicts[$0] }
+        )
     }
 
     public var glooko: GlookoBridgeInfo {
@@ -123,7 +145,6 @@ public final class SyncEngine {
         guard let configuration = configuration() else { return }
         prepareState(for: configuration)
         let client = SyncClient(configuration: configuration, transport: transport)
-        serverLacksPens = false
         do {
             scanAndSave()
             try await exchangeRecords(client)
@@ -137,12 +158,14 @@ public final class SyncEngine {
             // Downloading first lets a deletion from another device land before this one re-sends the month.
             try await downloadHistory(client)
             try await uploadGlookoDoses(client)
-            if hasChangesToSend { try await exchangeRecords(client) }
+            if state?.sendable.isEmpty == false { try await exchangeRecords(client) }
             state?.lastSync = now()
             state?.lastError = nil
             save()
         } catch {
             state?.lastError = error.sugarbarMessage
+            // A server put back to an older version refuses kinds it took before; it has to name them again.
+            if case SyncError.server(status: 400, _) = error { state?.serverKinds = nil }
             save()
             throw error
         }
@@ -173,23 +196,28 @@ public final class SyncEngine {
     private func scanAndSave() {
         let passedOn = scan()
         save()
-        local.forgetDeletedMeals(passedOn)
+        local.forgetDeleted(passedOn)
     }
 
     /// A record is deleted elsewhere only when the user deleted it here. One that is merely missing
     /// (a wiped, torn or unreadable store) is fetched again from the server, as is a settings section
-    /// that reads as defaults because nothing is stored for it. Returns the Meal deletions now queued.
-    private func scan() -> Set<String> {
-        guard var state else { return [] }
+    /// that reads as defaults because nothing is stored for it. Returns the deletions now queued.
+    private func scan() -> [SyncKind: Set<String>] {
+        guard var state else { return [:] }
         let stamp = SyncStamp(date: now())
         var stale: [SyncKind: [RemoteRecord]] = [:]
-        var passedOn: Set<String> = []
+        var passedOn: [SyncKind: Set<String>] = [:]
         var lostSomething = false
         let settingsWiped = state.settingsMarker != nil && local.settings.syncMarker() != state.settingsMarker
         for kind in SyncKind.allCases {
             let records = local.records(of: kind)
             var entries = state.index[kind] ?? [:]
             let isFirstScan = !state.scannedKinds.contains(kind)
+            if isFirstScan, state.hasPulledEverything {
+                // This version is the first here to know the kind: records of it that came by earlier were skipped.
+                lostSomething = true
+                state.hasPulledEverything = false
+            }
             for (id, record) in records {
                 if let entry = entries[id] {
                     if entry.deleted, !kind.isSettings {
@@ -207,7 +235,13 @@ public final class SyncEngine {
                         continue
                     }
                     let updatedAt = max(stamp, (entry.updatedAt ?? 0) + 1)
-                    entries[id] = SyncIndexEntry(updatedAt: updatedAt, deleted: false, fingerprint: record.fingerprint)
+                    var edited = entry
+                    if kind.isSettings { edited.confirmed = state.confirmedVersion(of: kind) }
+                    edited.updatedAt = updatedAt
+                    edited.fingerprint = record.fingerprint
+                    edited.deleted = false
+                    edited.lost = nil
+                    entries[id] = edited
                     state.enqueue(SyncChange(kind: kind.rawValue, id: id, updatedAt: updatedAt, deleted: false, payload: record.payload))
                 } else if kind.isSettings {
                     entries[id] = SyncIndexEntry(updatedAt: nil, deleted: false, fingerprint: record.fingerprint)
@@ -231,7 +265,7 @@ public final class SyncEngine {
                     entries[id] = SyncIndexEntry(updatedAt: updatedAt, deleted: true, fingerprint: nil)
                     state.enqueue(SyncChange(kind: kind.rawValue, id: id, updatedAt: updatedAt, deleted: true, payload: nil))
                 }
-                if kind == .meal { passedOn = deletedHere }
+                passedOn[kind] = deletedHere
             }
             state.index[kind] = entries
             state.scannedKinds.insert(kind)
@@ -258,7 +292,7 @@ public final class SyncEngine {
         let stamp = SyncStamp(date: now())
         for kind in SyncKind.allCases where kind.isSettings {
             let id = SyncKind.settingsRecordId
-            guard let entry = state.index[kind]?[id], entry.updatedAt == nil,
+            guard let entry = state.index[kind]?[id], entry.updatedAt == nil, state.settingsConflicts?[kind] == nil,
                   let record = local.records(of: kind)[id],
                   record.fingerprint != local.defaultFingerprint(of: kind)
             else { continue }
@@ -273,36 +307,39 @@ public final class SyncEngine {
         while let state, rounds < 10_000 {
             rounds += 1
             let batch = try requestBatch(from: state)
-            let response: SyncResponse
-            do {
-                response = try await client.sync(SyncRequest(deviceId: state.deviceId.uuidString, cursor: state.cursor, changes: batch))
-            } catch let SyncError.server(status, message) where status == 400 && !serverLacksPens
-                && message?.contains("not a kind") == true && batch.contains(where: { SyncKind.newerThanSomeServers.contains($0.kind) }) {
-                // Everything else must not wait for the server to be updated.
-                serverLacksPens = true
-                continue
-            }
+            noteSent(batch)
+            let response = try await client.sync(SyncRequest(deviceId: state.deviceId.uuidString, cursor: state.cursor, changes: batch))
+            let refused = refusals(of: batch, in: response)
             self.state?.outbox.removeAll { queued in
                 batch.contains { $0.kind == queued.kind && $0.id == queued.id && $0.updatedAt == queued.updatedAt }
+                    && !refused.contains { $0.kind == queued.kind && $0.id == queued.id }
             }
+            if let kinds = response.kinds { self.state?.serverKinds = Set(kinds) }
+            for change in batch where !refused.contains(where: { $0.kind == change.kind }) {
+                if let kind = SyncKind(rawValue: change.kind), kind.isSettings { confirm(kind, change.updatedAt, change.payload) }
+            }
+            var received = SyncAppliedChanges()
+            for change in refused {
+                if let kind = SyncKind(rawValue: change.kind) { received.merge(receiveSettings(change, of: kind, wasRefused: true)) }
+            }
+            if !received.isEmpty { onRemoteChanges(received) }
             applyRemote(response.changes)
             let current = self.state?.cursor ?? 0
             // A scan that found lost records while the request was out has already moved the cursor back.
             let startsOver = (response.reset == true && state.cursor > 0) || current < state.cursor
             self.state?.cursor = startsOver ? 0 : max(response.cursor, current)
             save()
-            guard startsOver || response.hasMore || hasChangesToSend else { return }
+            guard startsOver || response.hasMore || !(self.state?.sendable.isEmpty ?? true) else { return }
         }
     }
 
-    private var hasChangesToSend: Bool { !sendable(state?.outbox ?? []).isEmpty }
-
-    private func sendable(_ outbox: [SyncChange]) -> [SyncChange] {
-        serverLacksPens ? outbox.filter { !SyncKind.newerThanSomeServers.contains($0.kind) } : outbox
-    }
-
     private func requestBatch(from state: SyncState) throws -> [SyncChange] {
-        var batch = Array(sendable(state.outbox).prefix(recordBatchSize))
+        var batch = state.sendable.prefix(recordBatchSize).map { queued in
+            guard let kind = SyncKind(rawValue: queued.kind), kind.isSettings else { return queued }
+            var change = queued
+            change.base = state.index[kind]?[queued.id]?.confirmed ?? 0
+            return change
+        }
         let encoder = JSONEncoder()
         while batch.count > 1,
               try encoder.encode(SyncRequest(deviceId: state.deviceId.uuidString, cursor: state.cursor, changes: batch)).count > SyncClient.maximumBodyBytes * 9 / 10 {
@@ -331,6 +368,10 @@ public final class SyncEngine {
                 continue
             }
             guard let kind = SyncKind(rawValue: change.kind) else { continue }
+            if kind.isSettings {
+                applied.merge(receiveSettings(change, of: kind, wasRefused: false))
+                continue
+            }
             if let entry = state.index[kind]?[change.id], !entry.isLost, let known = entry.updatedAt, change.updatedAt <= known { continue }
             if let seen = newest[kind]?[change.id], seen.updatedAt >= change.updatedAt { continue }
             newest[kind, default: [:]][change.id] = change
@@ -348,6 +389,156 @@ public final class SyncEngine {
             }
         }
         if !applied.isEmpty { onRemoteChanges(applied) }
+    }
+
+    // MARK: Settings
+
+    /// Kept before the request leaves: with its answer lost, only this tells our own change from another device's.
+    private func noteSent(_ batch: [SyncChange]) {
+        var noted = false
+        for change in batch {
+            guard let kind = SyncKind(rawValue: change.kind), kind.isSettings, var entry = state?.index[kind]?[change.id] else { continue }
+            let sent = entry.sent ?? []
+            guard !sent.contains(change.updatedAt) else { continue }
+            entry.sent = Array((sent + [change.updatedAt]).suffix(20))
+            state?.index[kind]?[change.id] = entry
+            noted = true
+        }
+        if noted { save() }
+    }
+
+    /// The server's version of every settings change in `batch` it did not take. A server from before
+    /// `base` does not say, but then its answer carries a version other than the one just sent.
+    private func refusals(of batch: [SyncChange], in response: SyncResponse) -> [SyncChange] {
+        batch.compactMap { sent in
+            guard SyncKind(rawValue: sent.kind)?.isSettings == true else { return nil }
+            func isSame(_ change: SyncChange) -> Bool { change.kind == sent.kind && change.id == sent.id }
+            return response.refused?.first(where: isSame)
+                ?? response.changes.first { isSame($0) && $0.updatedAt != sent.updatedAt }
+        }
+    }
+
+    /// The local copy now comes from the server's version `stamp`.
+    private func confirm(_ kind: SyncKind, _ stamp: SyncStamp, _ payload: JSONValue?) {
+        let id = SyncKind.settingsRecordId
+        var entry = state?.index[kind]?[id] ?? SyncIndexEntry(updatedAt: nil, deleted: false, fingerprint: nil)
+        entry.updatedAt = max(entry.updatedAt ?? stamp, stamp)
+        entry.confirmed = stamp
+        entry.confirmedPayload = payload
+        entry.sent = nil
+        state?.index[kind, default: [:]][id] = entry
+    }
+
+    /// This device's version of a section, when it holds something the server has not confirmed.
+    private func unsyncedSettings(_ kind: SyncKind) -> LocalRecord? {
+        let id = SyncKind.settingsRecordId
+        let entry = state?.index[kind]?[id]
+        guard entry?.isLost != true, let record = local.records(of: kind)[id] else { return nil }
+        if state?.outbox.contains(where: { $0.kind == kind.rawValue }) == true { return record }
+        // Defaults are what an empty or unreadable store looks like, and never outrank real values.
+        if record.fingerprint == local.defaultFingerprint(of: kind) { return nil }
+        return entry?.updatedAt == nil || entry?.fingerprint != record.fingerprint ? record : nil
+    }
+
+    private func receiveSettings(_ change: SyncChange, of kind: SyncKind, wasRefused: Bool) -> SyncAppliedChanges {
+        guard let state, change.id == SyncKind.settingsRecordId else { return SyncAppliedChanges() }
+        let payload = change.deleted ? .null : change.payload ?? .null
+        let entry = state.index[kind]?[change.id]
+        if wasRefused {
+            // Our own earlier version, stored although its answer was lost: the change goes again from there.
+            // One refused by a version with its very own time met another device's change of the same moment.
+            let queued = state.outbox.first { $0.kind == kind.rawValue }
+            if entry?.sent?.contains(change.updatedAt) == true, queued?.updatedAt != change.updatedAt {
+                confirm(kind, change.updatedAt, payload)
+                return SyncAppliedChanges()
+            }
+        } else if entry?.isLost != true, let confirmed = state.confirmedVersion(of: kind), change.updatedAt <= confirmed {
+            return SyncAppliedChanges()
+        }
+        guard let mine = unsyncedSettings(kind) else {
+            return takeSettings(change, of: kind, payload: payload)
+        }
+        if mine.fingerprint == syncFingerprint(payload) {
+            settle(kind, change, fingerprint: mine.fingerprint)
+            return SyncAppliedChanges()
+        }
+        guard Settings.default.replacing(kind, with: payload) != nil,
+              case let .use(merged) = mergeSettings(kind, base: entry?.confirmedPayload, local: mine.payload, remote: payload),
+              Settings.default.replacing(kind, with: merged) != nil
+        else {
+            self.state?.settingsConflicts = (state.settingsConflicts ?? [:]).merging(
+                [kind: SettingsConflict(kind: kind, updatedAt: change.updatedAt, payload: payload)]
+            ) { $1 }
+            return SyncAppliedChanges(settings: true)
+        }
+        return takeSettings(change, of: kind, payload: merged)
+    }
+
+    /// Puts `payload` in place here, coming from the server's version `change`; what it adds to that version is sent back.
+    private func takeSettings(_ change: SyncChange, of kind: SyncKind, payload: JSONValue) -> SyncAppliedChanges {
+        var payload = payload
+        if kind == .therapyLearning, let mine = local.records(of: kind)[change.id]?.payload,
+           case let .use(merged) = mergeSettings(kind, base: mine, local: mine, remote: payload) {
+            // An app from before `base` can send a Change Log without entries it never saw.
+            payload = merged
+        }
+        let result = applyLocally([RemoteRecord(id: change.id, payload: payload)], of: kind)
+        // Unreadable here: what this device has stays, and so does the version it came from.
+        guard let stored = result.fingerprints[change.id] else { return SyncAppliedChanges() }
+        settle(kind, change, fingerprint: stored)
+        if let theirs = change.payload, syncFingerprint(theirs) != syncFingerprint(payload) {
+            sendSettings(kind, payload)
+        }
+        return result.changes
+    }
+
+    private func settle(_ kind: SyncKind, _ change: SyncChange, fingerprint: String?) {
+        confirm(kind, change.updatedAt, change.payload)
+        state?.index[kind]?[change.id]?.updatedAt = change.updatedAt
+        state?.index[kind]?[change.id]?.fingerprint = fingerprint
+        // A section that did not stay stored is marked lost here, so the next scan does not start over for it.
+        state?.index[kind]?[change.id]?.lost = fingerprint == nil ? true : nil
+        state?.outbox.removeAll { $0.kind == kind.rawValue }
+        state?.settingsConflicts?[kind] = nil
+    }
+
+    private func sendSettings(_ kind: SyncKind, _ payload: JSONValue) {
+        let id = SyncKind.settingsRecordId
+        let updatedAt = max(SyncStamp(date: now()), (state?.index[kind]?[id]?.updatedAt ?? 0) + 1)
+        state?.index[kind]?[id]?.updatedAt = updatedAt
+        state?.enqueue(SyncChange(kind: kind.rawValue, id: id, updatedAt: updatedAt, deleted: false, payload: payload))
+    }
+
+    /// The user's pick. The other values stay in the Change Log and as a Therapy Version.
+    public func resolveConflict(_ kind: SyncKind, keeping choice: SettingsChoice) {
+        guard let configuration = configuration() else { return }
+        prepareState(for: configuration)
+        let id = SyncKind.settingsRecordId
+        guard let conflict = state?.settingsConflicts?[kind], let mine = local.records(of: kind)[id] else { return }
+        let settings = local.settings.load()
+        let server = settings.replacing(kind, with: conflict.payload)
+        if choice == .server, server == nil { return }
+        if kind == .therapy, let server {
+            let kept = choice == .server ? server : settings
+            var before = settings
+            before.therapy = choice == .server ? settings.therapy : server.therapy
+            local.settings.save(before.replacingTherapy(
+                with: kept.therapy, at: now(),
+                evidence: choice == .server ? "Server's values kept over this device's" : "This device's values kept over the server's"
+            ))
+        }
+        let change = SyncChange(kind: kind.rawValue, id: id, updatedAt: conflict.updatedAt, deleted: false, payload: conflict.payload)
+        switch choice {
+        case .server:
+            state?.settingsConflicts?[kind] = nil
+            state?.outbox.removeAll { $0.kind == kind.rawValue }
+            _ = takeSettings(change, of: kind, payload: conflict.payload)
+        case .thisDevice:
+            settle(kind, change, fingerprint: mine.fingerprint)
+            sendSettings(kind, mine.payload)
+        }
+        scanAndSave()
+        onRemoteChanges(SyncAppliedChanges(settings: true))
     }
 
     private func applyGlooko(_ change: SyncChange) -> SyncAppliedChanges {
@@ -384,6 +575,7 @@ public final class SyncEngine {
             switch kind {
             case .meal: changes.meals = Set(fingerprints.keys.compactMap { UUID(uuidString: $0) })
             case .manualDose, .penDose, .pen: changes.history = true
+            case .food, .contextNote: changes.personal = true
             default: changes.settings = true
             }
         }
@@ -581,6 +773,13 @@ public final class SyncEngine {
 }
 
 extension SyncState {
+    /// The server's version of a settings section that the local copy comes from. State from before this was
+    /// kept knows it only while nothing is queued.
+    func confirmedVersion(of kind: SyncKind) -> SyncStamp? {
+        let entry = index[kind]?[SyncKind.settingsRecordId]
+        return entry?.confirmed ?? (outbox.contains { $0.kind == kind.rawValue } ? nil : entry?.updatedAt)
+    }
+
     mutating func enqueue(_ change: SyncChange) {
         outbox.removeAll { $0.kind == change.kind && $0.id == change.id }
         outbox.append(change)
@@ -593,6 +792,7 @@ extension SyncAppliedChanges {
         history = history || other.history
         settings = settings || other.settings
         glooko = glooko || other.glooko
+        personal = personal || other.personal
     }
 }
 #endif

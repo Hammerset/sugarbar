@@ -10,18 +10,16 @@ public enum SyncKind: String, CaseIterable, Codable, Sendable {
     case alerts
     case therapyLearning
     case therapyProposal
+    case food
+    case contextNote
     case penDose
     case pen
 
-    var isSettings: Bool {
-        switch self {
-        case .meal, .manualDose, .penDose, .pen: false
-        default: true
-        }
-    }
+    public var isSettings: Bool { ![.meal, .manualDose, .food, .contextNote, .penDose, .pen].contains(self) }
 
-    /// Kinds a Sync Server from before pen scanning refuses, failing the whole request.
-    static let newerThanSomeServers: Set<String> = [SyncKind.penDose.rawValue, SyncKind.pen.rawValue]
+    /// A Sync Server from before these kinds refuses a whole request that carries one, so they wait
+    /// in the outbox until the server says it stores them.
+    var needsServerSupport: Bool { [.food, .contextNote, .penDose, .pen].contains(self) }
 
     static let settingsRecordId = "default"
 }
@@ -36,6 +34,11 @@ struct SyncIndexEntry: Codable, Equatable, Sendable {
     var fingerprint: String?
     /// The local copy went missing without being deleted here: the server's copy is taken back as it is.
     var lost: Bool?
+    /// For settings: the server's version the local copy comes from, and what it held.
+    var confirmed: SyncStamp?
+    var confirmedPayload: JSONValue?
+    /// For settings: local versions sent without an answer yet; the server may have any of them.
+    var sent: [SyncStamp]?
 
     var isLost: Bool { lost == true }
 }
@@ -74,6 +77,10 @@ public struct SyncState: Codable, Equatable, Sendable {
     var lastDeepDownload: Date?
     var glooko: GlookoBridgeInfo?
     var serverAlerts: ServerAlertStatus?
+    /// The kinds the server said it stores; nil from one that does not say.
+    var serverKinds: Set<String>?
+    /// Settings waiting for the user to pick between this device's values and the server's.
+    var settingsConflicts: [SyncKind: SettingsConflict]?
     /// Matches the token left beside the local settings for as long as that store has not been wiped.
     var settingsMarker: String?
     public internal(set) var lastSync: Date?
@@ -85,6 +92,21 @@ public struct SyncState: Codable, Equatable, Sendable {
     }
 
     public var pendingCount: Int { outbox.count }
+
+    /// The queued changes this server takes.
+    var sendable: [SyncChange] {
+        outbox.filter { change in
+            guard let kind = SyncKind(rawValue: change.kind) else { return true }
+            if settingsConflicts?[kind] != nil { return false }
+            guard kind.needsServerSupport else { return true }
+            return serverKinds?.contains(change.kind) == true
+        }
+    }
+
+    /// Pen scans are waiting for a newer Sync Server.
+    var serverLacksPens: Bool {
+        lastSync != nil && outbox.contains { [SyncKind.penDose.rawValue, SyncKind.pen.rawValue].contains($0.kind) && serverKinds?.contains($0.kind) != true }
+    }
 }
 
 public protocol SyncStateStore: Sendable {

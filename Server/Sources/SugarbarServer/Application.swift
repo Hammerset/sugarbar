@@ -4,6 +4,7 @@ import Hummingbird
 import Logging
 import PostgresNIO
 import ServiceLifecycle
+import SugarbarCore
 
 public struct ServerConfiguration: Sendable {
     public var databaseURL: String
@@ -19,6 +20,8 @@ public struct ServerConfiguration: Sendable {
     /// Where `set-librelinkup` keeps LibreLinkUp logins. With it the server polls the CGM and raises Alerts itself.
     public var libreCredentialsFile: String?
     public var apns: APNsConfiguration?
+    /// When set, the apps can ask Claude to review a Forecast; see `ClaudeReviews`.
+    public var claude: ClaudeConfiguration?
 
     public init(databaseURL: String, host: String = "0.0.0.0", port: Int = 8080, glooko: GlookoBridgeConfiguration = .init(credentialsFile: nil), oauth: OAuthConfiguration? = nil) {
         self.databaseURL = databaseURL
@@ -42,6 +45,14 @@ public struct ServerConfiguration: Sendable {
         if let secret = environment["GLOOKO_TRIGGER_SECRET"], !secret.isEmpty { configuration.glookoTriggerSecret = secret }
         if let file = environment["LIBRE_CREDENTIALS_FILE"], !file.isEmpty { configuration.libreCredentialsFile = file }
         configuration.apns = try apnsConfiguration(environment)
+        if let key = environment["ANTHROPIC_API_KEY"]?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            var claude = ClaudeConfiguration(apiKey: key)
+            if let rawURL = environment["ANTHROPIC_BASE_URL"], !rawURL.isEmpty {
+                guard let url = URL(string: rawURL) else { throw ConfigurationError.invalid("ANTHROPIC_BASE_URL is not a URL") }
+                claude.baseURL = url
+            }
+            configuration.claude = claude
+        }
         if let rawURL = environment["GLOOKO_SIGN_IN_URL"], !rawURL.isEmpty {
             guard let url = URL(string: rawURL) else { throw ConfigurationError.invalid("GLOOKO_SIGN_IN_URL is not a URL") }
             configuration.glooko.signInURL = url
@@ -82,6 +93,11 @@ private func apnsConfiguration(_ environment: [String: String]) throws -> APNsCo
 struct HealthResponse: ResponseEncodable { let status: String }
 
 public func buildApplication(_ configuration: ServerConfiguration, logger: Logger) throws -> some ApplicationProtocol {
+    try buildApplication(configuration, logger: logger, claudeTransport: nil)
+}
+
+/// `claudeTransport` stands in for Anthropic in tests.
+func buildApplication(_ configuration: ServerConfiguration, logger: Logger, claudeTransport: (any HTTPTransport)?) throws -> some ApplicationProtocol {
     let db = PostgresClient(
         configuration: try postgresConfiguration(url: configuration.databaseURL),
         backgroundLogger: logger
@@ -115,6 +131,14 @@ public func buildApplication(_ configuration: ServerConfiguration, logger: Logge
     }
 
     let limits = RateLimits(db: db)
+    let reviews = ClaudeReviews(
+        configuration: configuration.claude,
+        transport: claudeTransport ?? AsyncHTTPTransport(http: pushHTTP, timeout: .seconds(Int64(claudeReviewTimeout))),
+        limits: limits
+    )
+    authenticated.get("forecast/review") { _, _ in reviews.availability() }
+    authenticated.post("forecast/review") { request, context in try await reviews.review(request: request, context: context) }
+
     let oauth = configuration.oauth.map { OAuthStore(db: db, configuration: $0) }
     if let oauth {
         let clients = ClientAddress(trustedProxyHops: configuration.trustedProxyHops)

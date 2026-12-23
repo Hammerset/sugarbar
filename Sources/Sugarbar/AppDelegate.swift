@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         platform: .init(signedOutMessage: "Open Settings to sign in", pollsWhileSignedOut: true),
         settingsStore: storage.settings,
         mealStore: storage.meals,
+        foodStore: storage.foods,
+        noteStore: storage.notes,
         historyStore: storage.history,
         storageGate: storage.gate,
         alerter: GlucoseAlerter(allowsTimeSensitive: false)

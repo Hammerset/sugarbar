@@ -99,6 +99,9 @@ public struct SyncChange: Codable, Equatable, Sendable {
     public var updatedAt: SyncStamp
     public var deleted: Bool
     public var payload: JSONValue?
+    /// The version of the record this change was made from (0 for none). A server that finds another
+    /// one stored refuses the change instead of overwriting what this device has not seen.
+    public var base: SyncStamp?
     public var seq: Int64?
 
     public init(kind: String, id: String, updatedAt: SyncStamp, deleted: Bool, payload: JSONValue?, seq: Int64? = nil) {
@@ -111,7 +114,7 @@ public struct SyncChange: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, id, updatedAt, deleted, payload, seq
+        case kind, id, updatedAt, deleted, payload, base, seq
     }
 
     public init(from decoder: Decoder) throws {
@@ -125,6 +128,7 @@ public struct SyncChange: Codable, Equatable, Sendable {
         updatedAt = stamp
         deleted = try container.decodeIfPresent(Bool.self, forKey: .deleted) ?? false
         payload = try container.decodeIfPresent(JSONValue.self, forKey: .payload)
+        base = try container.decodeIfPresent(String.self, forKey: .base).flatMap(SyncTimestamp.parse)
         seq = try container.decodeIfPresent(Int64.self, forKey: .seq)
     }
 
@@ -135,6 +139,7 @@ public struct SyncChange: Codable, Equatable, Sendable {
         try container.encode(SyncTimestamp.format(updatedAt), forKey: .updatedAt)
         try container.encode(deleted, forKey: .deleted)
         try container.encode(deleted ? .object([:]) : payload ?? .object([:]), forKey: .payload)
+        try container.encodeIfPresent(base.map(SyncTimestamp.format), forKey: .base)
         try container.encodeIfPresent(seq, forKey: .seq)
     }
 }
@@ -157,12 +162,18 @@ public struct SyncResponse: Codable, Equatable, Sendable {
     public var changes: [SyncChange]
     /// The cursor is beyond anything the server has, so everything must be fetched again from zero.
     public var reset: Bool?
+    /// The kinds of record the server stores.
+    public var kinds: [String]?
+    /// The stored version of each change not taken, because it was made from another version.
+    public var refused: [SyncChange]?
 
-    public init(cursor: Int64, hasMore: Bool, changes: [SyncChange], reset: Bool? = nil) {
+    public init(cursor: Int64, hasMore: Bool, changes: [SyncChange], reset: Bool? = nil, kinds: [String]? = nil, refused: [SyncChange]? = nil) {
         self.cursor = cursor
         self.hasMore = hasMore
         self.changes = changes
         self.reset = reset
+        self.kinds = kinds
+        self.refused = refused
     }
 }
 

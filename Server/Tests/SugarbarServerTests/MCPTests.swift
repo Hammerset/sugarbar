@@ -43,7 +43,8 @@ private typealias JSON = SugarbarServer.JSONValue
             }
             let names = Set(tools.compactMap { $0.objectValue?["name"]?.stringValue })
             #expect(names == ["summary", "get_glucose", "get_doses", "get_meals", "get_state_at", "get_learned_therapy",
-                              "log_meal", "edit_meal", "delete_meal", "log_dose", "delete_dose", "propose_therapy_settings"])
+                              "log_meal", "edit_meal", "delete_meal", "log_dose", "delete_dose", "propose_therapy_settings",
+                              "search_foods", "get_food", "save_food", "delete_food", "get_context", "save_context", "delete_context"])
 
             #expect(try await client.rpc(token: token, "resources/list").error == -32601)
             #expect(try await client.rpc(token: token, "tools/call", ["name": .string("nope")]).error == -32602)
@@ -222,10 +223,10 @@ extension TestClientProtocol {
     }
 
     func rpc(token: String, _ method: String, _ params: [String: SugarbarServer.JSONValue] = [:]) async throws -> RPCReply {
-        let message = JSON.object(["jsonrpc": .string("2.0"), "id": .int(7), "method": .string(method), "params": .object(params)])
+        let message = SugarbarServer.JSONValue.object(["jsonrpc": .string("2.0"), "id": .int(7), "method": .string(method), "params": .object(params)])
         let response = try await mcp(token: token, body: String(decoding: try JSONEncoder().encode(message), as: UTF8.self))
         guard response.status == .ok else { throw UnexpectedStatus(status: response.status, body: String(buffer: response.body)) }
-        let reply = try JSONDecoder().decode(JSON.self, from: response.body).objectValue ?? [:]
+        let reply = try JSONDecoder().decode(SugarbarServer.JSONValue.self, from: response.body).objectValue ?? [:]
         #expect(reply["id"] == .int(7))
         if case .int(let code)? = reply["error"]?.objectValue?["code"] { return RPCReply(result: nil, error: code) }
         return RPCReply(result: reply["result"]?.objectValue, error: nil)

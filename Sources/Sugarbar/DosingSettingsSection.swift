@@ -21,6 +21,7 @@ struct DosingSettingsSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+        .onChange(of: model.settings.dosing) { _, saved in dosing = saved }
         .onChange(of: dosing) { _, newValue in
             model.updateSettings { $0.dosing = newValue }
         }

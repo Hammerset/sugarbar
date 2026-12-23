@@ -63,6 +63,51 @@ import Testing
         }
     }
 
+    @Test func aChangeMadeFromAnotherVersionIsRefusedAndShowsTheStoredOne() async throws {
+        let token = try await createAccount()
+        @Sendable func therapy(_ ratio: Double, at seconds: Double, base: Double?) -> Change {
+            Change(kind: "therapy", id: "default", updatedAt: iso(seconds), payload: .object(["carbRatio": .double(ratio)]), base: base.map(iso))
+        }
+        let none = -1_763_294_400.0
+        try await withServer { client in
+            #expect(try await client.sync(token: token, changes: [therapy(10, at: 10, base: none)]).refused == nil)
+            #expect(try await client.sync(token: token, changes: [therapy(8, at: 20, base: 10)]).refused == nil)
+
+            // Made from the version before, later by the clock; the rest of the request is still taken.
+            let reply = try await client.sync(token: token, changes: [therapy(12, at: 30, base: 10), Change(id: "a", updatedAt: iso(30))])
+            #expect(reply.refused?.map(\.payload) == [.object(["carbRatio": .double(8)])] || reply.refused?.map(\.payload) == [.object(["carbRatio": .int(8)])])
+            #expect(reply.refused?.first?.updatedAt == iso(20))
+            #expect(reply.changes.contains { $0.id == "a" })
+            #expect(try await client.sync(token: token, changes: [therapy(12, at: 30, base: none)]).refused?.count == 1)
+
+            // Sent again after a lost answer, and another change of the very same moment.
+            #expect(try await client.sync(token: token, changes: [therapy(8.5, at: 40, base: 20)]).refused == nil)
+            #expect(try await client.sync(token: token, changes: [therapy(8.5, at: 40, base: 20)]).refused == nil)
+            #expect(try await client.sync(token: token, changes: [therapy(12.5, at: 40, base: 20)]).refused?.count == 1)
+
+            // An app from before `base` keeps the latest edit.
+            #expect(try await client.sync(token: token, changes: [therapy(9.5, at: 50, base: nil)]).refused == nil)
+            #expect(try await client.syncAll(token: token).first { $0.kind == "therapy" }?.payload == .object(["carbRatio": .double(9.5)]))
+        }
+    }
+
+    @Test func twoDevicesChangingTheSameVersionAtOnceGiveOneWinnerAndOneRefusal() async throws {
+        let token = try await createAccount()
+        try await withServer { client in
+            _ = try await client.sync(token: token, changes: [Change(kind: "therapy", id: "default", updatedAt: iso(0))])
+            let refused = try await withThrowingTaskGroup(of: Int.self) { group in
+                for device in 1...8 {
+                    group.addTask {
+                        let change = Change(kind: "therapy", id: "default", updatedAt: iso(Double(device)), payload: .object(["n": .int(Int64(device))]), base: iso(0))
+                        return try await client.sync(token: token, changes: [change]).refused?.count ?? 0
+                    }
+                }
+                return try await group.reduce(0, +)
+            }
+            #expect(refused == 7)
+        }
+    }
+
     @Test func deletesTravelAndBeatOlderEdits() async throws {
         let token = try await createAccount()
         try await withServer { client in

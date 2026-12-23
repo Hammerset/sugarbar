@@ -213,7 +213,7 @@ import Testing
         #expect(phone.applied.contains { $0.settings })
     }
 
-    @Test func onFirstContactTheServersSettingsWinOverLocalOnes() async throws {
+    @Test func onFirstContactDifferentTherapyIsTheUsersChoice() async throws {
         let mac = device()
         var macSettings = Settings.default
         macSettings.therapy = realTherapy
@@ -225,6 +225,8 @@ import Testing
         phoneSettings.therapy = TherapySettings(insulinSensitivity: 3, carbRatio: 12)
         phone.settings.save(phoneSettings)
         try await phone.sync()
+        #expect(phone.engine.status.conflicts.map(\.kind) == [.therapy])
+        phone.engine.resolveConflict(.therapy, keeping: .server)
         #expect(phone.settings.load().therapy == realTherapy)
     }
 
@@ -445,6 +447,8 @@ import Testing
             configuration: { nil },
             stateStore: InMemorySyncStateStore(),
             meals: meals,
+            foods: FoodStore(),
+            notes: ContextNoteStore(),
             history: InMemoryHistoryStore(),
             settings: InMemorySettingsStore(),
             transport: server
@@ -458,6 +462,20 @@ import Testing
         await coordinator.idle()
         #expect(server.requests.isEmpty)
         #expect(!coordinator.isSyncing)
+    }
+
+    @Test func aChangeFromAnotherDeviceArrivesWithoutAnythingHappeningHere() async throws {
+        let server = FakeSyncServer()
+        let clock = TestClock(Date())
+        let mac = SimulatedDevice(server: server, clock: clock)
+        let phone = SimulatedDevice(server: server, clock: clock)
+        let coordinator = SyncCoordinator(engine: phone.engine, isConfigured: { true }, pollInterval: 0.02)
+        coordinator.syncNow()
+        await coordinator.idle()
+        mac.settings.save({ var s = Settings.default; s.therapy.carbRatio = 8; return s }())
+        try await mac.sync()
+        for _ in 0..<500 where phone.settings.load().therapy.carbRatio != 8 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(phone.settings.load().therapy.carbRatio == 8)
     }
 
     @Test func backsOffAfterFailuresUpToHalfAnHour() {
