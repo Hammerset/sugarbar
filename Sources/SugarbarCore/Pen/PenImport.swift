@@ -1,0 +1,243 @@
+import Foundation
+
+public extension Pen {
+    /// How far back the first scan reads; the user then chooses how much of it to import.
+    static let firstScanDays = 30
+    static let defaultImportDays = 14
+
+    /// A pen seen for the first time, set up by the user.
+    init(reading: PenReading, name: String, kind: InsulinKind, insulinName: String?, importDays: Int, now: Date = Date()) {
+        self.init(
+            serial: reading.serial, name: name, kind: kind, insulinName: insulinName, settingsChangedAt: now,
+            epoch: 0, importFrom: max(0, reading.penClock - importDays * 86400), completeThrough: nil,
+            lastClock: reading.penClock, lastReadAt: reading.readAt, lastReadWasIncomplete: true, lastCompleteReadAt: nil
+        )
+    }
+}
+
+/// How far back a scan must read, before the pen has said more than its serial and clock.
+public func penTimeNeeded(clock: Int, pen: Pen?) -> Int {
+    guard let pen, clock >= pen.lastClock else { return max(0, clock - Pen.firstScanDays * 86400) }
+    return pen.neededSince
+}
+
+/// What importing one scan would change, for the user to look at first or straight to `commit(_:)`.
+public struct PenImport: Equatable, Sendable {
+    public enum Warning: Equatable, Sendable {
+        /// Seconds the pen's clock gained on the phone's since the last scan.
+        case clockDrift(seconds: Int)
+        case clockStartedOver
+        /// Glooko has this many of the entries as the other kind of insulin.
+        case otherKindInGlooko(count: Int)
+
+        public var message: String {
+            switch self {
+            case let .clockDrift(seconds):
+                "Since the last scan the pen's clock and this iPhone's have moved apart by \(max(1, abs(seconds) / 60)) min. Check that these times are right."
+            case .clockStartedOver:
+                "The pen's clock has started over, so these times may be wrong and Doses may already be here. Check them before importing."
+            case let .otherKindInGlooko(count):
+                "Glooko has \(count) of these Doses as the other kind of insulin. Check whether this pen holds rapid-acting or long-acting insulin."
+            }
+        }
+    }
+
+    public enum Copy: Equatable, Sendable {
+        case penDoseInGlooko, typedIntoGlooko, enteredByHand
+    }
+
+    public struct Row: Equatable, Sendable, Identifiable {
+        public var dose: InsulinDose
+        public let isNew: Bool
+        /// Already stored, and this scan counts it differently or has something to check.
+        public let isChanged: Bool
+        /// What was already here for the same injection. Only the scanned Dose counts.
+        public let copy: Copy?
+        public var id: String { dose.id }
+    }
+
+    public let reading: PenReading
+    public private(set) var pen: Pen
+    public let isFirstScan: Bool
+    public let warnings: [Warning]
+    /// Newest first.
+    public private(set) var rows: [Row]
+
+    /// The user looks before anything is saved.
+    public var needsReview: Bool {
+        isFirstScan || warnings.contains { if case .otherKindInGlooko = $0 { false } else { true } }
+    }
+
+    /// Rows this scan adds or changes.
+    public var news: [Row] { rows.filter { $0.isNew || $0.isChanged } }
+
+    public mutating func setLeftOut(_ isLeftOut: Bool, id: String, now: Date = Date()) {
+        guard let index = rows.firstIndex(where: { $0.id == id }), let info = rows[index].dose.pen else { return }
+        rows[index].dose = rows[index].dose.with(pen: info.decided(leftOut: isLeftOut, now: now))
+    }
+
+    /// `pen` is the pen as set up or as stored; `stored` every Dose in History, not reconciled.
+    public init(reading: PenReading, pen known: Pen, isFirstScan: Bool, stored: [InsulinDose], glookoTimeZone: TimeZone?) {
+        var pen = known
+        var warnings: [Warning] = []
+        if !isFirstScan {
+            let penElapsed = reading.penClock - known.lastClock
+            let elapsed = reading.readAt.timeIntervalSince(known.lastReadAt)
+            if penElapsed < 0 {
+                warnings.append(.clockStartedOver)
+                pen.epoch += 1
+                pen.importFrom = 0
+                pen.completeThrough = nil
+            } else if abs(Double(penElapsed) - elapsed) > 120 + 0.001 * abs(elapsed) {
+                warnings.append(.clockDrift(seconds: Int(Double(penElapsed) - elapsed)))
+            }
+        }
+        pen.lastClock = reading.penClock
+        pen.lastReadAt = reading.readAt
+        pen.lastReadWasIncomplete = !reading.isComplete
+        if reading.isComplete {
+            pen.completeThrough = reading.penClock
+            pen.lastCompleteReadAt = reading.readAt
+        }
+
+        let entries = reading.entries.filter { $0.penTime >= pen.importFrom }
+        let existing = Dictionary(stored.filter(\.isScanned).map { ($0.id, $0) }) { $1 }
+        let others = stored.filter { !$0.isScanned }
+        let priming = primingMarks(entries)
+        var twins: [String: Int] = [:]
+        var doses: [InsulinDose] = entries.enumerated().map { index, entry in
+            let key = "\(entry.penTime)-\(entry.units)"
+            let info = PenDoseInfo(
+                serial: pen.serial, epoch: pen.epoch, penTime: entry.penTime, twin: twins[key, default: 0],
+                isLeftOut: priming[index] == .priming, mark: priming[index]
+            )
+            twins[key, default: 0] += 1
+            let dose = InsulinDose.scanned(
+                kind: pen.kind, units: entry.units, timestamp: reading.date(ofPenTime: entry.penTime),
+                insulinName: pen.insulinName, deviceName: pen.name, pen: info
+            )
+            guard let known = existing[dose.id] else { return dose }
+            return known.pen?.isDecidedByUser == true ? known : known.with(pen: info)
+        }
+
+        for index in doses.indices where doses[index].pen?.isDecidedByUser == false {
+            let dose = doses[index]
+            guard var info = dose.pen else { continue }
+            if info.isLeftOut {
+                let isEntered = others.contains {
+                    $0.isManual && isSameAmount($0, dose) && abs($0.timestamp.timeIntervalSince(dose.timestamp)) <= manualDoseMatchTolerance
+                }
+                guard isEntered else { continue }
+                info.isLeftOut = false
+                info.mark = .primingButEntered
+            } else if existing[dose.id]?.pen?.mark == .notInGlooko, info.mark == nil {
+                info.mark = .notInGlooko
+            }
+            doses[index] = dose.with(pen: info)
+        }
+
+        let matches = DoseMatches(doses + others, glookoTimeZone: glookoTimeZone)
+        if isFirstScan {
+            let inGlooko = others.filter { $0.isFromGlooko && $0.isFromPen && $0.kind == pen.kind }.map(\.timestamp)
+            for index in doses.indices where matches.penCopies[doses[index].id] == nil {
+                let time = doses[index].timestamp
+                guard var info = doses[index].pen, info.mark == nil,
+                      inGlooko.contains(where: { $0 < time && time.timeIntervalSince($0) < 86400 }),
+                      inGlooko.contains(where: { $0 > time && $0.timeIntervalSince(time) < 86400 })
+                else { continue }
+                info.mark = .notInGlooko
+                doses[index] = doses[index].with(pen: info)
+            }
+        }
+
+        let otherKind = others.filter { $0.isFromGlooko && $0.isFromPen && $0.kind != pen.kind }
+        let mismatches = doses.filter { dose in
+            matches.penCopies[dose.id] == nil && otherKind.contains {
+                abs($0.units - dose.units) < 0.01 && glookoGap(dose.timestamp, $0.timestamp, timeZone: glookoTimeZone) <= 120
+            }
+        }
+        if mismatches.count > matches.penCopies.count { warnings.append(.otherKindInGlooko(count: mismatches.count)) }
+
+        let entered = Set(matches.manual.values)
+        self.reading = reading
+        self.pen = pen
+        self.isFirstScan = isFirstScan
+        self.warnings = warnings
+        rows = doses.map { dose in
+            let copy: Copy? = matches.penCopies[dose.id] != nil ? .penDoseInGlooko
+                : matches.typedCopies[dose.id] != nil ? .typedIntoGlooko
+                : entered.contains(dose.id) ? .enteredByHand : nil
+            let old = existing[dose.id]
+            return Row(dose: dose, isNew: old == nil, isChanged: old != nil && old != dose, copy: copy)
+        }
+    }
+}
+
+extension PenDoseInfo {
+    func decided(leftOut: Bool, now: Date) -> PenDoseInfo {
+        var info = self
+        info.isLeftOut = leftOut
+        info.mark = .user
+        info.decidedAt = now
+        return info
+    }
+}
+
+/// Novo Nordisk's instructions ask for 2 units before an injection; people use up to that.
+let primingUnits = 2.0
+let primingGap = 120
+
+/// Which entries (newest first) look like priming shots: up to 2 units with a larger Dose from the same pen within two
+/// minutes. Small ones in a row with nothing larger after them may be a real small Dose, so they are only marked.
+func primingMarks(_ entries: [PenLogEntry]) -> [PenDoseInfo.Mark?] {
+    var marks: [PenDoseInfo.Mark?] = []
+    // What follows the entry being looked at, without a break: the next one's time, and whether a larger Dose ends the run.
+    var next: (penTime: Int, isLarge: Bool, endsInLarge: Bool)?
+    for entry in entries {
+        let isLarge = entry.units > primingUnits
+        let follower = next.flatMap { $0.penTime - entry.penTime <= primingGap ? $0 : nil }
+        let endsInLarge = follower.map { $0.isLarge || $0.endsInLarge } ?? false
+        marks.append(isLarge || follower == nil ? nil : endsInLarge ? .priming : .maybePriming)
+        next = (entry.penTime, isLarge, !isLarge && endsInLarge)
+    }
+    return marks
+}
+
+public extension HistoryStore {
+    func pen(serial: String) -> Pen? { pens().first { $0.serial == serial } }
+
+    /// What a scan of a pen that is set up would change.
+    func penImport(of reading: PenReading, pen: Pen, isFirstScan: Bool = false) -> PenImport {
+        PenImport(reading: reading, pen: pen, isFirstScan: isFirstScan, stored: allDoses(), glookoTimeZone: glookoZones().timeZone)
+    }
+
+    /// Doses first: a pen is only marked as read once what it held is stored.
+    func commit(_ penImport: PenImport) {
+        let stored = Dictionary(allDoses().filter(\.isScanned).map { ($0.id, $0) }) { $1 }
+        append(doses: penImport.rows.map(\.dose).map { dose in stored[dose.id].map { mergedPenDose(local: $0, remote: dose) } ?? dose })
+        save(pen: pen(serial: penImport.pen.serial).map { penImport.pen.merged(with: $0) } ?? penImport.pen)
+    }
+
+    /// The user's own choice for one scanned entry; later scans keep it.
+    @discardableResult
+    func setLeftOut(_ isLeftOut: Bool, scannedDoseId id: String, now: Date = Date()) -> InsulinDose? {
+        guard let dose = allDoses().first(where: { $0.id == id }), let info = dose.pen else { return nil }
+        let changed = dose.with(pen: info.decided(leftOut: isLeftOut, now: now))
+        append(doses: [changed])
+        return changed
+    }
+
+    /// Changes how a pen is set up. Doses already imported keep the insulin they were given unless `includingDoses`.
+    func update(pen: Pen, name: String, kind: InsulinKind, insulinName: String?, includingDoses: Bool, now: Date = Date()) {
+        var pen = pen
+        pen.name = name
+        pen.kind = kind
+        pen.insulinName = insulinName
+        pen.settingsChangedAt = now
+        save(pen: pen)
+        guard includingDoses else { return }
+        append(doses: scannedDoses(serial: pen.serial).compactMap { dose in
+            dose.pen.map { .scanned(kind: kind, units: dose.units, timestamp: dose.timestamp, insulinName: insulinName, deviceName: name, pen: $0) }
+        })
+    }
+}

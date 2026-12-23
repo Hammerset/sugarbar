@@ -1,7 +1,7 @@
 import Foundation
 
 /// Never pruned. Readings are de-duplicated by time; Doses by `id`, the latest copy winning.
-/// `doses(in:)` is already reconciled: a manual Dose superseded by its Glooko Dose is left out.
+/// `doses(in:)` is already reconciled: each injection once, without scanned entries that are left out.
 public protocol HistoryStore: AnyObject, Sendable {
     func readings(in interval: ClosedRange<Date>) -> [Reading]
     func doses(in interval: ClosedRange<Date>) -> [InsulinDose]
@@ -17,6 +17,9 @@ public protocol HistoryStore: AnyObject, Sendable {
     func setGlookoEchoes(_ echoes: Set<GlookoEcho>)
     func glookoZones() -> GlookoZones
     @discardableResult func updateGlookoZones(_ change: (inout GlookoZones) -> Void) -> GlookoZones
+    /// The pens sugarbar scans itself.
+    func pens() -> [Pen]
+    func save(pen: Pen)
 }
 
 public extension HistoryStore {
@@ -32,6 +35,13 @@ public extension HistoryStore {
             .reversed()
     }
 
+    /// Every entry scanned from pens, newest first, with those that are left out.
+    func scannedDoses(serial: String? = nil, since: Date = .distantPast) -> [InsulinDose] {
+        allDoses()
+            .filter { dose in dose.isScanned && dose.timestamp >= since && (serial.map { dose.pen?.serial == $0 } ?? true) }
+            .reversed()
+    }
+
     func latestInsulinName(kind: InsulinKind, now: Date, lookback: TimeInterval = 30 * 86400) -> String? {
         doses(in: now.addingTimeInterval(-lookback)...now)
             .last { $0.kind == kind && $0.insulinName != nil }?
@@ -40,9 +50,10 @@ public extension HistoryStore {
 }
 
 /// Reconciliation must see the Doses just outside the interval, or a manual Dose at its edge
-/// would lose the Glooko Dose that supersedes it.
+/// would lose the Dose that supersedes it. In the hour DST repeats, Glooko's copy can be an hour off.
 func reconciledDoses(in interval: ClosedRange<Date>, echoes: Set<GlookoEcho>, glookoTimeZone: TimeZone?, raw: (ClosedRange<Date>) -> [InsulinDose]) -> [InsulinDose] {
-    let widened = interval.lowerBound.addingTimeInterval(-manualDoseMatchTolerance)...interval.upperBound.addingTimeInterval(manualDoseMatchTolerance)
+    let margin: TimeInterval = 3 * 3600
+    let widened = interval.lowerBound.addingTimeInterval(-margin)...interval.upperBound.addingTimeInterval(margin)
     return reconcileDoses(raw(widened), echoes: echoes, glookoTimeZone: glookoTimeZone).filter { interval.contains($0.timestamp) }
 }
 
@@ -51,6 +62,7 @@ public struct DoseDeletion: Equatable, Sendable {
     public let timestamp: Date
 
     public var isManual: Bool { id.hasPrefix(manualDoseIdPrefix) }
+    public var isScanned: Bool { id.hasPrefix(scannedDoseIdPrefix) }
 }
 
 struct DoseTombstone: Codable {
@@ -107,6 +119,7 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
     private var deletionMonths: [MonthKey: [String: Date]] = [:]
     private var echoes: Set<GlookoEcho>?
     private var zones: GlookoZones?
+    private var storedPens: [Pen]?
 
     public init(directory: URL = FileHistoryStore.defaultDirectory()) {
         self.directory = directory
@@ -275,6 +288,27 @@ public final class FileHistoryStore: HistoryStore, @unchecked Sendable {
         return loaded
     }
 
+    public func pens() -> [Pen] {
+        lock.withLock { loadedPens() }
+    }
+
+    public func save(pen: Pen) {
+        lock.withLock {
+            let updated = loadedPens().replacing(pen)
+            storedPens = updated
+            if let data = try? JSONEncoder().encode(updated) { try? data.write(to: pensFile, options: .atomic) }
+        }
+    }
+
+    private var pensFile: URL { directory.appending(path: "pens.json") }
+
+    private func loadedPens() -> [Pen] {
+        if let storedPens { return storedPens }
+        let loaded = (try? Data(contentsOf: pensFile)).flatMap { try? JSONDecoder().decode([Pen].self, from: $0) } ?? []
+        storedPens = loaded
+        return loaded
+    }
+
     private func readingsFile(_ key: MonthKey) -> URL { directory.appending(path: "readings-\(key).tsv") }
     private func dosesFile(_ key: MonthKey) -> URL { directory.appending(path: "doses-\(key).jsonl") }
 
@@ -354,6 +388,7 @@ public final class InMemoryHistoryStore: HistoryStore, @unchecked Sendable {
     private var deletions: [String: Date] = [:]
     private var echoes: Set<GlookoEcho> = []
     private var zones = GlookoZones()
+    private var storedPens: [Pen] = []
 
     public init() {}
 
@@ -411,6 +446,15 @@ public final class InMemoryHistoryStore: HistoryStore, @unchecked Sendable {
             change(&zones)
             return zones
         }
+    }
+
+    public func pens() -> [Pen] { lock.withLock { storedPens } }
+    public func save(pen: Pen) { lock.withLock { storedPens = storedPens.replacing(pen) } }
+}
+
+private extension [Pen] {
+    func replacing(_ pen: Pen) -> [Pen] {
+        (filter { $0.serial != pen.serial } + [pen]).sorted { $0.serial < $1.serial }
     }
 }
 
