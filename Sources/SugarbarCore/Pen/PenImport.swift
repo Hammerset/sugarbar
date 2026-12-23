@@ -68,6 +68,10 @@ public struct PenImport: Equatable, Sendable {
         isFirstScan || warnings.contains { if case .otherKindInGlooko = $0 { false } else { true } }
     }
 
+    /// For a new pen set up from the user's default insulin, which skips the first scan's questions. Anything odd still
+    /// asks, above all Glooko having the Doses as the other kind: this pen may not hold the default insulin.
+    public var needsReviewWithDefaultInsulin: Bool { !warnings.isEmpty }
+
     /// Rows this scan adds or changes.
     public var news: [Row] { rows.filter { $0.isNew || $0.isChanged } }
 

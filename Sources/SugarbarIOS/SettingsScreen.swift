@@ -45,6 +45,11 @@ struct SettingsScreen: View {
                     } label: {
                         Label("Dose Settings", systemImage: "syringe")
                     }
+                    NavigationLink {
+                        PensView(model: model)
+                    } label: {
+                        Label("Pens", systemImage: "wave.3.right.circle")
+                    }
                 }
                 Section {
                     NavigationLink {

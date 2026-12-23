@@ -32,9 +32,10 @@ struct SyncLocalRecords {
         case .manualDose:
             return Dictionary(history.allDoses().filter(\.isManual).compactMap { dose in record(dose, timestamp: dose.timestamp).map { (dose.id, $0) } }) { $1 }
         case .penDose:
-            return Dictionary(history.allDoses().filter(\.isScanned).compactMap { dose in record(dose, timestamp: dose.timestamp).map { (dose.id, $0) } }) { $1 }
+            // No own time: two phones that scanned the same pen would give their copies the same stamp, and neither would take the other's.
+            return Dictionary(history.allDoses().filter(\.isScanned).compactMap { dose in record(dose, timestamp: nil).map { (dose.id, $0) } }) { $1 }
         case .pen:
-            return Dictionary(history.pens().compactMap { pen in record(pen, timestamp: pen.lastReadAt).map { (pen.serial, $0) } }) { $1 }
+            return Dictionary(history.pens().compactMap { pen in record(pen, timestamp: nil).map { (pen.serial, $0) } }) { $1 }
         default:
             guard let record = settingsRecord(kind, of: settings.load()) else { return [:] }
             return [SyncKind.settingsRecordId: record]

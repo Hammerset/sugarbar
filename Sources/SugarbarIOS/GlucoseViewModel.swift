@@ -15,6 +15,14 @@ final class GlucoseViewModel: GlucoseModel {
     private(set) var healthKitError: String?
     private(set) var healthAccess: HealthAccess
 
+    let penScanner: PenScanner
+    /// Kept on this phone, which is what scans.
+    var defaultPenInsulin: PenInsulin? {
+        didSet { PenInsulin.save(defaultPenInsulin, to: penDefaults) }
+    }
+
+    @ObservationIgnored private let penDefaults: UserDefaults
+
     private let mealStore: MealStore
     private let mealWriter: HealthKitMealWriter
     private let reloadWidgets: () -> Void
@@ -24,11 +32,17 @@ final class GlucoseViewModel: GlucoseModel {
 
     init(
         mealStore: MealStore = IOSStorage.gated.meals,
+        historyStore: HistoryStore = IOSStorage.history,
+        penScanner: PenScanner? = nil,
+        penDefaults: UserDefaults = .standard,
         mealWriter: HealthKitMealWriter = HealthKitMealWriter(),
         reloadWidgets: @escaping () -> Void = { WidgetCenter.shared.reloadAllTimelines() },
         mealMirrorQueue: MealMirrorQueue = MealMirrorQueue()
     ) {
         self.mealStore = mealStore
+        self.penScanner = penScanner ?? NFCPenScanner()
+        self.penDefaults = penDefaults
+        self.defaultPenInsulin = PenInsulin.load(from: penDefaults)
         self.mealWriter = mealWriter
         self.healthAccess = mealWriter.access
         self.reloadWidgets = reloadWidgets
@@ -38,7 +52,7 @@ final class GlucoseViewModel: GlucoseModel {
             platform: .init(signedOutMessage: "Sign in to see your glucose", pollsWhileSignedOut: false),
             settingsStore: IOSStorage.gated.settings,
             mealStore: mealStore,
-            historyStore: IOSStorage.history,
+            historyStore: historyStore,
             storageGate: IOSStorage.gated.gate,
             alerter: alerter
         )

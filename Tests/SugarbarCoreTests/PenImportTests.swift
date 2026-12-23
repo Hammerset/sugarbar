@@ -53,7 +53,8 @@ struct PenImportTests {
 
     @Test func scanningAgainAddsOnlyWhatIsNew() {
         let history = InMemoryHistoryStore()
-        #expect(importFirst(reading([(60, 4.5), (300, 6)]), into: history).needsReview)
+        let first = importFirst(reading([(60, 4.5), (300, 6)]), into: history)
+        #expect(first.needsReview && !first.needsReviewWithDefaultInsulin)
         #expect(history.allDoses().allSatisfy { $0.deviceName == "My pen" && $0.insulinName == "Fiasp" })
         let before = history.allDoses()
 
@@ -216,6 +217,7 @@ struct PenImportTests {
         history.append(doses: [glooko(10, 60, kind: .basal), glooko(12, 1500, kind: .basal)])
         let log = reading([(60, 10), (1500, 12)])
         #expect(history.penImport(of: log, pen: pen(log), isFirstScan: true).warnings == [.otherKindInGlooko(count: 2)])
+        #expect(history.penImport(of: log, pen: pen(log), isFirstScan: true).needsReviewWithDefaultInsulin)
         #expect(history.penImport(of: log, pen: pen(log, kind: .basal), isFirstScan: true).warnings.isEmpty)
     }
 

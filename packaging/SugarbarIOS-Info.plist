@@ -50,6 +50,12 @@
             </array>
         </dict>
     </array>
+    <key>NFCReaderUsageDescription</key>
+    <string>Sugarbar reads the doses stored in your insulin pen.</string>
+    <key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>
+    <array>
+        <string>D2760000850101</string>
+    </array>
     <key>NSHealthUpdateUsageDescription</key>
     <string>Sugarbar saves the carbohydrates, fat, protein and energy of the meals you log to Apple Health.</string>
     <key>NSAppTransportSecurity</key>
