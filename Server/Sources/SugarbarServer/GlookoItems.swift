@@ -22,6 +22,7 @@ struct GlookoItem: Equatable {
 enum GlookoItems {
     static let mealKind = "meal"
     static let manualDoseKind = "manualDose"
+    static let penDoseKind = "penDose"
 
     static func collection(for sourceKind: String) -> String {
         sourceKind == mealKind ? "foods" : "insulins"
@@ -54,12 +55,13 @@ enum GlookoItems {
         return .object(fields)
     }
 
-    /// Nil when the record should not be in Glooko: deleted, planned, or not a manual Dose.
+    /// Nil when the record should not be in Glooko: deleted, planned, a scanned entry that is left out, or not a Dose Sugarbar sends.
     static func item(sourceKind: String, payload: JSONValue?, guid: String, mealGuid: String?, wallClock: GlookoWallClock) -> GlookoItem? {
         guard let payload else { return nil }
         switch sourceKind {
         case mealKind: return food(meal: payload, guid: guid, mealGuid: mealGuid, wallClock: wallClock)
-        case manualDoseKind: return insulin(dose: payload, guid: guid, wallClock: wallClock)
+        case manualDoseKind: return insulin(dose: payload, origin: "manual", guid: guid, wallClock: wallClock)
+        case penDoseKind: return insulin(dose: payload, origin: "pen", guid: guid, wallClock: wallClock)
         default: return nil
         }
     }
@@ -83,6 +85,11 @@ enum GlookoItems {
         let timestamp: Double
         let insulinName: String?
         let origin: String?
+        let pen: Pen?
+
+        struct Pen: Decodable {
+            let isLeftOut: Bool
+        }
     }
 
     private static func food(meal payload: JSONValue, guid: String, mealGuid: String?, wallClock: GlookoWallClock) -> GlookoItem? {
@@ -107,9 +114,10 @@ enum GlookoItems {
         ], eventAt: eatenAt)
     }
 
+    /// A scanned pen Dose goes as a manual entry too: `deviceDelivered` entries hang on a pen Glooko itself has read.
     /// Glooko's read feed has more fields (`type`, `editable`, `incomplete`), but a write that sends them gets a 422.
-    private static func insulin(dose payload: JSONValue, guid: String, wallClock: GlookoWallClock) -> GlookoItem? {
-        guard let dose = try? payload.decode(DosePayload.self), dose.origin == "manual",
+    private static func insulin(dose payload: JSONValue, origin: String, guid: String, wallClock: GlookoWallClock) -> GlookoItem? {
+        guard let dose = try? payload.decode(DosePayload.self), dose.origin == origin, dose.pen?.isLeftOut != true,
               dose.kind == "bolus" || dose.kind == "basal", dose.units > 0
         else { return nil }
         let takenAt = Date(timeIntervalSinceReferenceDate: dose.timestamp)

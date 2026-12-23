@@ -114,7 +114,7 @@ enum WriteTools {
         name: "log_dose",
         title: "Log a manual insulin dose",
         description: """
-        Logs an injection the user has taken, as a manual Dose (like entering it in the app), before the pen syncs. \
+        Logs an injection the user has taken, as a manual Dose (like entering it in the app), before the pen is scanned or synced. \
         It counts toward Insulin on Board at once and goes to Glooko; when the pen Dose arrives (same kind and units within 20 min) \
         it replaces this one everywhere. Only for a dose the user says they took. Refuses one with the same kind and units within \
         10 minutes of another Dose unless allow_duplicate is true.
@@ -138,7 +138,7 @@ enum WriteTools {
         guard time >= tool.now.addingTimeInterval(-30 * 86400) else { throw ToolError("time is more than 30 days ago") }
         let history = try await tool.data.history(in: time.addingTimeInterval(-30 * 86400)...time.addingTimeInterval(duplicateWindow), glooko: glooko)
         if try arguments.bool("allow_duplicate") != true {
-            let nearby = history.allDoses().filter { abs($0.timestamp.timeIntervalSince(time)) <= duplicateWindow }
+            let nearby = history.allDoses().filter { !$0.isLeftOut && abs($0.timestamp.timeIntervalSince(time)) <= duplicateWindow }
             if let same = nearby.first(where: { $0.kind == kind && abs($0.units - units) < 0.01 }) {
                 throw ToolError("Not logged: a \(kind.rawValue) of \(formatUnits(units)) u is already at \(clock.format(same.timestamp, "HH:mm")) (\(same.isManual ? "manual, id \(same.id)" : "from the pen")). Pass allow_duplicate if this is another injection.")
             }
@@ -153,7 +153,7 @@ enum WriteTools {
     static let deleteDose = MCPTool(
         name: "delete_dose",
         title: "Delete a manual dose",
-        description: "Deletes a manual Dose (id `manual-…` from get_doses) on every device and in Glooko. Pen Doses come from Glooko and cannot be deleted here.",
+        description: "Deletes a manual Dose (id `manual-…` from get_doses) on every device and in Glooko. Pen Doses cannot be deleted here: one scanned in Sugarbar can be left out in the app (Settings, Pens), others come from Glooko.",
         properties: MCPTools.timeZoneProperty.merging(["id": Schema.string("The manual Dose's id, manual-….")]) { $1 },
         required: ["id"],
         readOnly: false,
@@ -161,7 +161,9 @@ enum WriteTools {
     ) { tool, arguments in
         let (clock, _) = try await MCPTools.context(tool, arguments)
         guard let id = try arguments.string("id"), !id.isEmpty else { throw ToolError("id is required") }
-        guard id.hasPrefix("manual-") else { throw ToolError("Only manual Doses (id manual-…) can be deleted; pen Doses come from Glooko.") }
+        guard id.hasPrefix("manual-") else {
+            throw ToolError("Only manual Doses (id manual-…) can be deleted. A pen Dose scanned in Sugarbar can be left out in the app (Settings, Pens); others come from Glooko.")
+        }
         guard let stored = try await tool.data.record(kind: AccountData.manualDoseKind, id: id), !stored.deleted,
               let dose = try? stored.payload.decode(InsulinDose.self)
         else { throw ToolError("No manual Dose with id \(id).") }

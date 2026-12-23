@@ -10,8 +10,18 @@ public enum SyncKind: String, CaseIterable, Codable, Sendable {
     case alerts
     case therapyLearning
     case therapyProposal
+    case penDose
+    case pen
 
-    var isSettings: Bool { self != .meal && self != .manualDose }
+    var isSettings: Bool {
+        switch self {
+        case .meal, .manualDose, .penDose, .pen: false
+        default: true
+        }
+    }
+
+    /// Kinds a Sync Server from before pen scanning refuses, failing the whole request.
+    static let newerThanSomeServers: Set<String> = [SyncKind.penDose.rawValue, SyncKind.pen.rawValue]
 
     static let settingsRecordId = "default"
 }

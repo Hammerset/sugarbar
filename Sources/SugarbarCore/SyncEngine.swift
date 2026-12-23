@@ -5,11 +5,14 @@ public struct SyncStatus: Equatable, Sendable {
     public var lastSync: Date?
     public var pendingCount: Int
     public var lastError: String?
+    /// The Sync Server is too old to take pen scans: they stay on this device until it is updated.
+    public var serverLacksPens: Bool
 
-    public init(lastSync: Date? = nil, pendingCount: Int = 0, lastError: String? = nil) {
+    public init(lastSync: Date? = nil, pendingCount: Int = 0, lastError: String? = nil, serverLacksPens: Bool = false) {
         self.lastSync = lastSync
         self.pendingCount = pendingCount
         self.lastError = lastError
+        self.serverLacksPens = serverLacksPens
     }
 }
 
@@ -48,6 +51,7 @@ public final class SyncEngine {
     private let recordBatchSize: Int
     private let readingBatchSize: Int
     private var state: SyncState?
+    private var serverLacksPens = false
 
     static let historyDays: TimeInterval = 90 * 86400
     static let downloadOverlap: TimeInterval = 3 * 3600
@@ -78,7 +82,7 @@ public final class SyncEngine {
 
     public var status: SyncStatus {
         let state = state ?? stateStore.load()
-        return SyncStatus(lastSync: state?.lastSync, pendingCount: state?.pendingCount ?? 0, lastError: state?.lastError)
+        return SyncStatus(lastSync: state?.lastSync, pendingCount: state?.pendingCount ?? 0, lastError: state?.lastError, serverLacksPens: serverLacksPens)
     }
 
     public var glooko: GlookoBridgeInfo {
@@ -119,6 +123,7 @@ public final class SyncEngine {
         guard let configuration = configuration() else { return }
         prepareState(for: configuration)
         let client = SyncClient(configuration: configuration, transport: transport)
+        serverLacksPens = false
         do {
             scanAndSave()
             try await exchangeRecords(client)
@@ -132,7 +137,7 @@ public final class SyncEngine {
             // Downloading first lets a deletion from another device land before this one re-sends the month.
             try await downloadHistory(client)
             try await uploadGlookoDoses(client)
-            if state?.outbox.isEmpty == false { try await exchangeRecords(client) }
+            if hasChangesToSend { try await exchangeRecords(client) }
             state?.lastSync = now()
             state?.lastError = nil
             save()
@@ -268,7 +273,15 @@ public final class SyncEngine {
         while let state, rounds < 10_000 {
             rounds += 1
             let batch = try requestBatch(from: state)
-            let response = try await client.sync(SyncRequest(deviceId: state.deviceId.uuidString, cursor: state.cursor, changes: batch))
+            let response: SyncResponse
+            do {
+                response = try await client.sync(SyncRequest(deviceId: state.deviceId.uuidString, cursor: state.cursor, changes: batch))
+            } catch let SyncError.server(status, message) where status == 400 && !serverLacksPens
+                && message?.contains("not a kind") == true && batch.contains(where: { SyncKind.newerThanSomeServers.contains($0.kind) }) {
+                // Everything else must not wait for the server to be updated.
+                serverLacksPens = true
+                continue
+            }
             self.state?.outbox.removeAll { queued in
                 batch.contains { $0.kind == queued.kind && $0.id == queued.id && $0.updatedAt == queued.updatedAt }
             }
@@ -278,12 +291,18 @@ public final class SyncEngine {
             let startsOver = (response.reset == true && state.cursor > 0) || current < state.cursor
             self.state?.cursor = startsOver ? 0 : max(response.cursor, current)
             save()
-            guard startsOver || response.hasMore || !(self.state?.outbox.isEmpty ?? true) else { return }
+            guard startsOver || response.hasMore || hasChangesToSend else { return }
         }
     }
 
+    private var hasChangesToSend: Bool { !sendable(state?.outbox ?? []).isEmpty }
+
+    private func sendable(_ outbox: [SyncChange]) -> [SyncChange] {
+        serverLacksPens ? outbox.filter { !SyncKind.newerThanSomeServers.contains($0.kind) } : outbox
+    }
+
     private func requestBatch(from state: SyncState) throws -> [SyncChange] {
-        var batch = Array(state.outbox.prefix(recordBatchSize))
+        var batch = Array(sendable(state.outbox).prefix(recordBatchSize))
         let encoder = JSONEncoder()
         while batch.count > 1,
               try encoder.encode(SyncRequest(deviceId: state.deviceId.uuidString, cursor: state.cursor, changes: batch)).count > SyncClient.maximumBodyBytes * 9 / 10 {
@@ -364,7 +383,7 @@ public final class SyncEngine {
         if !fingerprints.isEmpty {
             switch kind {
             case .meal: changes.meals = Set(fingerprints.keys.compactMap { UUID(uuidString: $0) })
-            case .manualDose: changes.history = true
+            case .manualDose, .penDose, .pen: changes.history = true
             default: changes.settings = true
             }
         }
@@ -419,8 +438,8 @@ public final class SyncEngine {
     }
 
     private nonisolated static func glookoDoseMonths(_ history: HistoryStore) -> [String: [WireDose]] {
-        let live = history.allDoses().filter { !$0.isManual }.compactMap { try? WireDose($0) }
-        let deleted = history.doseDeletions().filter { !$0.isManual }.map(WireDose.init(deleted:))
+        let live = history.allDoses().filter(\.isFromGlooko).compactMap { try? WireDose($0) }
+        let deleted = history.doseDeletions().filter(\.isFromGlooko).map(WireDose.init(deleted:))
         return Dictionary(grouping: live + deleted) { MonthKey(Date(timeIntervalSince1970: TimeInterval($0.t))).description }
             .mapValues { $0.sorted { $0.id < $1.id } }
     }
@@ -534,11 +553,11 @@ public final class SyncEngine {
         let doses = wire
             .filter { !$0.isDeleted && !isOwnedHere($0) }
             .compactMap { try? $0.payload.decode(InsulinDose.self) }
-            .filter { !$0.isManual }
-        let deletedIds = Set(wire.filter(\.isDeleted).map(\.id).filter { !$0.hasPrefix(manualDoseIdPrefix) })
+            .filter(\.isFromGlooko)
+        let deletedIds = Set(wire.filter(\.isDeleted).map(\.id))
         var changed = history.append(doses: doses) > 0
         if !deletedIds.isEmpty {
-            for dose in history.allDoses() where !dose.isManual && deletedIds.contains(dose.id) {
+            for dose in history.allDoses() where dose.isFromGlooko && deletedIds.contains(dose.id) {
                 history.delete(dose: dose)
                 changed = true
             }

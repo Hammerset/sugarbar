@@ -20,16 +20,22 @@ public struct GlookoBridgeConfiguration: Sendable {
     }
 }
 
-/// The single writer to Glooko. It follows the `records` sequence, pushes eaten Meals and manual
-/// Doses, removes a pushed manual Dose once the same Dose is in Glooko from the pen or the Glooko
-/// app, and imports carbs entered in the Glooko app as Meals. Every Sugarbar record maps to one Glooko entry through `glooko_links`,
+/// The single writer to Glooko. It follows the `records` sequence, pushes eaten Meals, manual Doses
+/// and Doses Sugarbar scanned from a pen, removes a pushed Dose once the same Dose is in Glooko from
+/// the pen or the Glooko app, and imports carbs entered in the Glooko app as Meals. Every Sugarbar record maps to one Glooko entry through `glooko_links`,
 /// whose row (and Glooko guid) exists before the first write, so a retry can only overwrite it.
 actor GlookoBridge: Service {
     static let settingsKind = "glookoSettings"
     static let statusKind = "glookoStatus"
     static let summaryKind = "glookoBridge"
     static let matchTolerance: TimeInterval = 20 * 60
+    /// Both copies of a pen Dose take their time from the pen's clock.
+    static let penMatchTolerance: TimeInterval = scannedDoseMatchTolerance
     static let removalLookback: TimeInterval = 3 * 86400
+    /// The Glooko app can read a pen weeks after Sugarbar did, so once a day, and as soon as it turns out
+    /// to have been read, scanned Doses this old are looked for too.
+    static let penRemovalLookback: TimeInterval = 90 * 86400
+    static let deepLookInterval: TimeInterval = 86400
     static let signInRetry: TimeInterval = 30 * 60
     static let echoTolerance: TimeInterval = 60
     static let lock: Int32 = 3
@@ -43,6 +49,7 @@ actor GlookoBridge: Service {
     private let now: @Sendable () -> Date
     private var clients: [Int64: (credentials: GlookoCredentials, client: GlookoClient)] = [:]
     private var lastRead: [Int64: Date] = [:]
+    private var lastDeepLook: [Int64: Date] = [:]
 
     init(db: PostgresClient, configuration: GlookoBridgeConfiguration, http: HTTPClient, logger: Logger, now: @escaping @Sendable () -> Date = Date.init) {
         self.db = db
@@ -257,9 +264,14 @@ actor GlookoBridge: Service {
         do {
             let readDue = lastRead[account.id].map { now().timeIntervalSince($0) >= configuration.readInterval } ?? true
             if account.enabled {
-                // A manual Dose is checked against Glooko before its first write, so one already there is never doubled.
-                if try await hasUnsentManualDose(account.id) || readDue {
-                    try await removeSuperseded(account.id, client: client, wallClock: wallClock)
+                // A Dose is checked against Glooko before its first write, so one already there is never doubled.
+                if try await hasUnsentDose(account.id) || readDue {
+                    let deepLookDue = lastDeepLook[account.id].map { now().timeIntervalSince($0) >= Self.deepLookInterval } ?? true
+                    let penWasRead = try await removeSuperseded(account.id, client: client, wallClock: wallClock, deep: deepLookDue)
+                    if penWasRead && !deepLookDue {
+                        _ = try await removeSuperseded(account.id, client: client, wallClock: wallClock, deep: true)
+                    }
+                    if penWasRead || deepLookDue { lastDeepLook[account.id] = now() }
                 }
                 try await push(account.id, client: client, wallClock: wallClock)
             }
@@ -336,7 +348,7 @@ actor GlookoBridge: Service {
             let rows = try await db.query(
                 """
                 SELECT seq, kind, id, deleted, payload::text FROM records
-                WHERE account_id = \(accountId) AND seq > \(state.recordsCursor) AND kind IN ('meal', 'manualDose')
+                WHERE account_id = \(accountId) AND seq > \(state.recordsCursor) AND kind IN ('meal', 'manualDose', 'penDose')
                 ORDER BY seq LIMIT 200
                 """,
                 logger: logger
@@ -436,7 +448,7 @@ actor GlookoBridge: Service {
                 link.attempts = 0
                 link.lastError = nil
                 link.status = link.desired.isDeleted ? (link.removalReason != nil ? "removed" : "deleted") : "sent"
-                if link.sourceKind == GlookoItems.manualDoseKind, !link.desired.isDeleted {
+                if link.collection == "insulins", !link.desired.isDeleted {
                     link.addEcho()
                 }
                 // The feed hands this write back; it must not read as an edit made in the Glooko app.
@@ -448,7 +460,7 @@ actor GlookoBridge: Service {
         }
     }
 
-    /// Queues named Meals and manual Doses for sending again, including ones older than `push_from`
+    /// Queues named Meals and Doses for sending again, including ones older than `push_from`
     /// or that Glooko rejected. Returns one line per id.
     static func resend(accountId: Int64, sourceIds: [String], on connection: PostgresConnection, logger: Logger, now: Date = Date()) async throws -> [String] {
         var timeZone = TimeZone.current
@@ -465,12 +477,12 @@ actor GlookoBridge: Service {
         for sourceId in sourceIds {
             var record: (kind: String, payload: String)?
             for try await row in try await connection.query(
-                "SELECT kind, payload::text FROM records WHERE account_id = \(accountId) AND id = \(sourceId) AND kind IN ('meal', 'manualDose') AND NOT deleted",
+                "SELECT kind, payload::text FROM records WHERE account_id = \(accountId) AND id = \(sourceId) AND kind IN ('meal', 'manualDose', 'penDose') AND NOT deleted",
                 logger: logger
             ).decode((String, String).self) {
                 record = row
             }
-            guard let record else { throw ConfigurationError.invalid("no Meal or manual Dose with id \(sourceId)") }
+            guard let record else { throw ConfigurationError.invalid("no Meal, manual Dose or scanned Dose with id \(sourceId)") }
             let existing = try await GlookoLink.select(
                 "WHERE account_id = \(accountId) AND source_kind = \(record.kind) AND source_id = \(sourceId)",
                 on: connection, logger: logger
@@ -496,16 +508,16 @@ actor GlookoBridge: Service {
         return lines
     }
 
-    // MARK: Glooko doses superseding manual ones
+    // MARK: Better copies superseding what the bridge wrote
 
-    private func hasUnsentManualDose(_ accountId: Int64) async throws -> Bool {
+    private func hasUnsentDose(_ accountId: Int64) async throws -> Bool {
         for try await found in try await db.query(
             """
             SELECT EXISTS (
                 SELECT 1 FROM glooko_links
-                WHERE account_id = \(accountId) AND source_kind = 'manualDose' AND NOT written AND removal_reason IS NULL
+                WHERE account_id = \(accountId) AND source_kind IN ('manualDose', 'penDose') AND NOT written AND removal_reason IS NULL
                     AND (desired->>'softDeleted')::boolean = false AND desired_fingerprint IS DISTINCT FROM pushed_fingerprint
-                    AND status <> 'failed' AND event_at > \(now().addingTimeInterval(-Self.removalLookback))
+                    AND status <> 'failed' AND (source_kind = 'penDose' OR event_at > \(now().addingTimeInterval(-Self.removalLookback)))
             )
             """,
             logger: logger
@@ -521,76 +533,175 @@ actor GlookoBridge: Service {
         let units: Double
         let at: Date
         let isFromPen: Bool
+
+        func matches(_ link: GlookoLink) -> Bool {
+            guard let units = link.desired.fields["value"]?.doubleValue else { return false }
+            return link.desired.fields["insulinType"]?.stringValue == kind && abs(units - self.units) < 0.01
+        }
     }
 
-    /// Same rule as the apps' `reconcileDoses`: same kind, units within 0.01, at most 20 minutes
-    /// apart, closest pairs first, each Glooko dose used once. A dose typed into the Glooko app
-    /// counts like a pen dose; the bridge's own entries, which the graph returns without an id, never do.
-    private func removeSuperseded(_ accountId: Int64, client: GlookoClient, wallClock: GlookoWallClock) async throws {
-        let recent = try await links(
-            "WHERE account_id = \(accountId) AND source_kind = 'manualDose' AND event_at > \(now().addingTimeInterval(-Self.removalLookback - 86400))"
+    /// Same rules as the apps' `reconcileDoses`. A scanned pen Dose gives way to Glooko's own copy from the
+    /// pen, or to one typed into the Glooko app. A manual Dose gives way to the scanned Dose or the Glooko
+    /// dose closest to it, each used once. The bridge's own entries, which the graph returns without an id, never count.
+    /// Returns whether Glooko turned out to have read a pen whose Doses the bridge had already written.
+    private func removeSuperseded(_ accountId: Int64, client: GlookoClient, wallClock: GlookoWallClock, deep: Bool) async throws -> Bool {
+        try await restoreManualDoses(accountId, wallClock: wallClock)
+        let date = now()
+        let recent = date.addingTimeInterval(-Self.removalLookback)
+        let penCutoff = deep ? date.addingTimeInterval(-Self.penRemovalLookback) : recent
+        let all = try await links(
+            """
+            WHERE account_id = \(accountId) AND source_kind IN ('manualDose', 'penDose')
+                AND (NOT written OR event_at > \(date.addingTimeInterval(-Self.penRemovalLookback - 86400)))
+            """
         )
-        let lookback = now().addingTimeInterval(-Self.removalLookback)
-        let live = recent.filter {
-            $0.origin == "sugarbar" && $0.removalReason == nil && !$0.desired.isDeleted && $0.status != GlookoLink.skipped && $0.eventAt > lookback
+        let isLive = { (link: GlookoLink) in
+            link.origin == "sugarbar" && link.removalReason == nil && !link.desired.isDeleted && link.status != GlookoLink.skipped
         }
-        guard let earliest = live.map(\.eventAt).min(), let latest = live.map(\.eventAt).max() else { return }
-        var used = Set<String>()
-        for try await key in try await db.query(
-            "SELECT superseded_by FROM glooko_links WHERE account_id = \(accountId) AND superseded_by IS NOT NULL",
-            logger: logger
-        ).decode(String.self) {
-            used.insert(key)
-        }
-        let graph = try await client.graphInsulin(
-            from: wallClock.format(earliest.addingTimeInterval(-Self.matchTolerance)),
-            to: wallClock.format(latest.addingTimeInterval(Self.matchTolerance))
-        )
-        let doses = ([("bolus", graph.bolus), ("basal", graph.basal)] as [(String, [GlookoGraphDose])]).flatMap { kind, doses in
-            doses.compactMap { dose -> GraphDose? in
-                guard let units = dose.value, let timestamp = dose.timestamp, let at = wallClock.parse(timestamp) else { return nil }
-                return GraphDose(key: "\(kind)|\(timestamp)|\(units)", kind: kind, units: units, at: at, isFromPen: dose.isFromPen)
-            }
-        }
-        let own = Self.ownEntries(among: doses, links: recent)
-        let glookoDoses = doses.enumerated().filter { !own.contains($0.offset) && !used.contains($0.element.key) }.map(\.element)
+        var scans = all.filter { $0.sourceKind == GlookoItems.penDoseKind }
+        let scansToCheck = scans.indices.filter { isLive(scans[$0]) && (scans[$0].eventAt > penCutoff || !scans[$0].written) }
+        let manual = all.filter { $0.sourceKind == GlookoItems.manualDoseKind }
+        let liveManual = manual.filter(isLive)
+        let times = scansToCheck.map { scans[$0].eventAt } + liveManual.map(\.eventAt).filter { $0 > recent }
+        guard !times.isEmpty else { return false }
 
-        var candidates: [(link: Int, dose: Int, gap: TimeInterval)] = []
-        for (linkIndex, link) in live.enumerated() {
-            for (doseIndex, dose) in glookoDoses.enumerated() {
-                let gap = abs(dose.at.timeIntervalSince(link.eventAt))
-                guard link.desired.fields["insulinType"]?.stringValue == dose.kind,
-                      let units = link.desired.fields["value"]?.doubleValue, abs(units - dose.units) < 0.01,
-                      gap <= Self.matchTolerance
-                else { continue }
-                candidates.append((linkIndex, doseIndex, gap))
+        var doses: [GraphDose] = []
+        var seen: Set<String> = []
+        for window in Self.windows(around: times) {
+            let graph = try await client.graphInsulin(from: wallClock.format(window.lowerBound), to: wallClock.format(window.upperBound))
+            for (kind, series) in [("bolus", graph.bolus), ("basal", graph.basal)] {
+                var fetched: Set<String> = []
+                for dose in series {
+                    guard let units = dose.value, let timestamp = dose.timestamp, let at = wallClock.parse(timestamp) else { continue }
+                    let key = "\(kind)|\(timestamp)|\(units)"
+                    // Two windows can share an entry; two entries in one window are two doses.
+                    guard !seen.contains(key) else { continue }
+                    fetched.insert(key)
+                    doses.append(GraphDose(key: key, kind: kind, units: units, at: at, isFromPen: dose.isFromPen))
+                }
+                seen.formUnion(fetched)
             }
         }
-        var pairedLinks = Set<Int>(), pairedDoses = Set<Int>()
-        for pair in candidates.sorted(by: { $0.gap < $1.gap }) where !pairedLinks.contains(pair.link) && !pairedDoses.contains(pair.dose) {
+        let own = Self.ownEntries(among: doses, links: all, timeZone: wallClock.timeZone)
+        let others = doses.enumerated().filter { !own.contains($0.offset) }.map(\.element)
+
+        let usedByScans = Set(scans.compactMap(\.supersededBy))
+        var candidates: [(left: String, right: String, gap: TimeInterval)] = []
+        for index in scansToCheck {
+            for (doseIndex, dose) in others.enumerated() where dose.matches(scans[index]) && !usedByScans.contains(dose.key) {
+                let gap = glookoGap(scans[index].eventAt, dose.at, timeZone: wallClock.timeZone)
+                if gap <= (dose.isFromPen ? Self.penMatchTolerance : Self.matchTolerance) { candidates.append(("\(index)", "\(doseIndex)", gap)) }
+            }
+        }
+        var penWasRead = false
+        for (index, doseIndex) in closestPairs(candidates).map({ (Int($0.key)!, Int($0.value)!) }) {
+            let dose = others[doseIndex]
+            penWasRead = penWasRead || (dose.isFromPen && scans[index].written)
+            try await supersede(accountId, &scans[index], by: dose.key, reason: Self.reason(dose, wallClock: wallClock))
+        }
+
+        // One Glooko dose or scanned Dose stands for one manual Dose. A scanned Dose is the same injection as the Glooko dose it gave way to.
+        let usedByManual = Set(manual.compactMap(\.supersededBy))
+        let used = usedByManual.union(scans.compactMap(\.supersededBy))
+        enum Better { case scan(GlookoLink), glooko(GraphDose) }
+        let better: [(at: Date, matches: (GlookoLink) -> Bool, copy: Better)] = scans
+            .filter { scan in
+                (scan.removalReason != nil || isLive(scan)) && !usedByManual.contains("penDose/\(scan.sourceId)")
+                    && !(scan.supersededBy.map(usedByManual.contains) ?? false)
+            }
+            .map { scan in
+                (scan.eventAt, { link in
+                    guard let units = link.desired.fields["value"]?.doubleValue, let scanned = scan.desired.fields["value"]?.doubleValue else { return false }
+                    return link.desired.fields["insulinType"] == scan.desired.fields["insulinType"] && abs(units - scanned) < 0.01
+                }, .scan(scan))
+            }
+            + others.filter { !used.contains($0.key) }.map { dose in (dose.at, dose.matches, .glooko(dose)) }
+        var pairs: [(link: Int, better: Int, gap: TimeInterval)] = []
+        for (linkIndex, link) in liveManual.enumerated() {
+            for (betterIndex, copy) in better.enumerated() {
+                let gap = abs(copy.at.timeIntervalSince(link.eventAt))
+                if gap <= Self.matchTolerance, copy.matches(link) { pairs.append((linkIndex, betterIndex, gap)) }
+            }
+        }
+        var pairedLinks = Set<Int>(), pairedCopies = Set<Int>()
+        for pair in pairs.sorted(by: { $0.gap < $1.gap }) where !pairedLinks.contains(pair.link) && !pairedCopies.contains(pair.better) {
             pairedLinks.insert(pair.link)
-            pairedDoses.insert(pair.dose)
-            var link = live[pair.link]
-            let dose = glookoDoses[pair.dose]
-            let what = "\(Self.formatUnits(dose.units)) U at \(wallClock.clockTime(dose.at))"
-            link.removalReason = dose.isFromPen ? "Pen dose of \(what) arrived in Glooko" : "Dose of \(what) was entered in Glooko"
-            link.supersededBy = dose.key
-            link.desired = link.desired.deleted()
+            pairedCopies.insert(pair.better)
+            var link = liveManual[pair.link]
+            switch better[pair.better].copy {
+            case let .glooko(dose):
+                try await supersede(accountId, &link, by: dose.key, reason: Self.reason(dose, wallClock: wallClock))
+            case let .scan(scan):
+                let units = scan.desired.fields["value"]?.doubleValue ?? 0
+                let reason = "Pen dose of \(Self.formatUnits(units)) U at \(wallClock.clockTime(scan.eventAt)) was scanned in Sugarbar"
+                try await supersede(accountId, &link, by: "penDose/\(scan.sourceId)", reason: reason)
+            }
+        }
+        return penWasRead
+    }
+
+    private static func reason(_ dose: GraphDose, wallClock: GlookoWallClock) -> String {
+        let what = "\(formatUnits(dose.units)) U at \(wallClock.clockTime(dose.at))"
+        return dose.isFromPen ? "Pen dose of \(what) arrived in Glooko" : "Dose of \(what) was entered in Glooko"
+    }
+
+    private func supersede(_ accountId: Int64, _ link: inout GlookoLink, by key: String, reason: String) async throws {
+        link.removalReason = reason
+        link.supersededBy = key
+        link.desired = link.desired.deleted()
+        link.markDirty(at: now())
+        try await saveAndPublish(accountId, &link)
+    }
+
+    /// A manual Dose counts again in the apps once the scanned Dose that replaced it is left out, so it goes back to Glooko too.
+    private func restoreManualDoses(_ accountId: Int64, wallClock: GlookoWallClock) async throws {
+        let replaced = try await links("WHERE account_id = \(accountId) AND source_kind = 'manualDose' AND superseded_by LIKE 'penDose/%'")
+        for var link in replaced {
+            let scanId = String(link.supersededBy!.dropFirst("penDose/".count))
+            let scan = try await links("WHERE account_id = \(accountId) AND source_kind = 'penDose' AND source_id = \(scanId)").first
+            if let scan, scan.removalReason != nil || !scan.desired.isDeleted { continue }
+            var payload: JSONValue?
+            for try await text in try await db.query(
+                "SELECT payload::text FROM records WHERE account_id = \(accountId) AND kind = 'manualDose' AND id = \(link.sourceId) AND NOT deleted",
+                logger: logger
+            ).decode(String.self) {
+                payload = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+            }
+            guard let item = GlookoItems.item(sourceKind: link.sourceKind, payload: payload, guid: link.guid, mealGuid: nil, wallClock: wallClock) else { continue }
+            link.removalReason = nil
+            link.supersededBy = nil
+            link.desired = item
+            link.eventAt = item.eventAt
             link.markDirty(at: now())
             try await saveAndPublish(accountId, &link)
         }
     }
 
+    /// Stretches of at most a week that cover every time with the matching tolerance around it, skipping empty days.
+    static func windows(around times: [Date]) -> [ClosedRange<Date>] {
+        var windows: [ClosedRange<Date>] = []
+        // Wide enough for the hour a repeated clock time can be off.
+        let margin = matchTolerance + 3600
+        for time in times.sorted() {
+            if let last = windows.last, time.timeIntervalSince(last.upperBound) < 86400, time.timeIntervalSince(last.lowerBound) < 7 * 86400 {
+                windows[windows.count - 1] = last.lowerBound...max(last.upperBound, time.addingTimeInterval(margin))
+            } else {
+                windows.append(time.addingTimeInterval(-margin)...time.addingTimeInterval(margin))
+            }
+        }
+        return windows
+    }
+
     /// The graph entries that are the bridge's own writes. Every link that was ever written claims
     /// the one entry closest to a version it sent, also after that entry was deleted, so an entry is
     /// left over as someone else's only when Glooko holds more of them than the bridge wrote.
-    private static func ownEntries(among doses: [GraphDose], links: [GlookoLink]) -> Set<Int> {
+    private static func ownEntries(among doses: [GraphDose], links: [GlookoLink], timeZone: TimeZone) -> Set<Int> {
         var claims: [(link: Int, dose: Int, gap: TimeInterval)] = []
         for (linkIndex, link) in links.enumerated() where link.written {
             let versions = link.sentVersions
             for (doseIndex, dose) in doses.enumerated() where !dose.isFromPen {
                 let gap = versions.filter { $0.kind == dose.kind && abs($0.units - dose.units) < 0.01 }
-                    .map { abs(dose.at.timeIntervalSince1970 - $0.t) }.min()
+                    .map { glookoGap(Date(timeIntervalSince1970: $0.t), dose.at, timeZone: timeZone) }.min()
                 if let gap, gap <= echoTolerance { claims.append((linkIndex, doseIndex, gap)) }
             }
         }
@@ -809,6 +920,7 @@ struct GlookoLink {
         default: lastError
         }
         if let message { payload["message"] = .string(message) }
+        // Apps from before pen scanning would drop a scanned Dose's only copy as an echo. Newer ones match the two themselves.
         if sourceKind == GlookoItems.manualDoseKind { payload["echoes"] = .array(echoes) }
         return payload
     }

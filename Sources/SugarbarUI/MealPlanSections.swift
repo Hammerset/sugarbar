@@ -142,7 +142,12 @@ public struct SuggestedDoseRows: View {
                     .foregroundStyle(.orange)
             }
             if prominent, let newest = doseCoverage?.newestPenDose {
-                Text("Newest pen Dose from Glooko: \(newest.formatted(.relative(presentation: .named))).")
+                Text("Newest pen Dose: \(newest.formatted(.relative(presentation: .named))).")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
+            if prominent, let scan = doseCoverage?.lastScan {
+                Text("Pen last read in full: \(scan.formatted(.relative(presentation: .named))).")
                     .font(.footnote)
                     .foregroundStyle(.orange)
             }

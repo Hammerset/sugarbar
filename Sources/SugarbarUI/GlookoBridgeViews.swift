@@ -9,7 +9,7 @@ public struct GlookoBridgeRows: View {
         self.coordinator = coordinator
     }
 
-    public static let note = "Your server sends eaten Meals' carbs and your manual insulin to Glooko, and removes a manual dose once its pen dose arrives. Carbs logged in the Glooko app come back as Meals."
+    public static let note = "Your server sends eaten Meals' carbs, your manual insulin and the pen doses you scan here to Glooko, where they show as manual entries. It removes its own entry once Glooko has the same dose from the pen. Carbs logged in the Glooko app come back as Meals."
 
     public var body: some View {
         Toggle("Send to Glooko", isOn: Binding(

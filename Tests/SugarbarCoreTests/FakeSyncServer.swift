@@ -18,6 +18,8 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
     private(set) var postedReadings = 0
     /// Every request throws as if offline.
     var isOffline = false
+    /// Kinds this server predates: like the real one, it refuses a whole request that holds one.
+    var unknownKinds: Set<String> = []
     /// The next n requests are processed, then the response is lost.
     var lostResponses = 0
     /// The n-th readings upload from now fails before reaching the server.
@@ -95,6 +97,9 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
         switch (method, path) {
         case ("POST", "/v1/sync"):
             let request = try JSONDecoder().decode(SyncRequest.self, from: body)
+            if let unknown = request.changes.first(where: { unknownKinds.contains($0.kind) }) {
+                return HTTPResponse(status: 400, body: Data(#"{"error":"changes.0.kind \#(unknown.kind) is not a kind this server stores"}"#.utf8))
+            }
             let cursorIsAhead = request.cursor > seq
             for change in request.changes {
                 let key = "\(change.kind)/\(change.id)"

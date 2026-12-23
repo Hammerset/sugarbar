@@ -79,7 +79,7 @@ public struct GlookoBridgeInfo: Codable, Equatable, Sendable {
     public var isSending: Bool { settings?.enabled == true }
 
     public func status(of meal: Meal) -> GlookoItemStatus? { items["meal/\(meal.id.uuidString)"] }
-    public func status(of dose: InsulinDose) -> GlookoItemStatus? { items["manualDose/\(dose.id)"] }
+    public func status(of dose: InsulinDose) -> GlookoItemStatus? { items["\(dose.isScanned ? "penDose" : "manualDose")/\(dose.id)"] }
 
     var echoes: Set<GlookoEcho> { Set(items.values.flatMap { $0.echoes ?? [] }) }
 

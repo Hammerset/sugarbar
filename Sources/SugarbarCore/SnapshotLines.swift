@@ -23,7 +23,7 @@ func lowEpisodes(_ readings: [Reading], below low: Double) -> [LowEpisode] {
 }
 
 func doseSource(_ dose: InsulinDose) -> String {
-    let source = dose.isManual ? "entered in sugarbar, pen not yet synced" : dose.isFromPen ? "pen" : "typed into Glooko"
+    let source = dose.isManual ? "entered in sugarbar, pen not yet synced" : dose.isScanned ? "pen, scanned in sugarbar" : dose.isFromPen ? "pen" : "typed into Glooko"
     if let name = dose.insulinName, !name.isEmpty { return " (\(name), \(source))" }
     return " (\(source))"
 }

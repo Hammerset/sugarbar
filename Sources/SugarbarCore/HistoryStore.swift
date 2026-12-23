@@ -49,11 +49,13 @@ public extension HistoryStore {
     }
 }
 
+/// How far outside an interval reconciliation must look.
+public let doseReconciliationMargin: TimeInterval = 3 * 3600
+
 /// Reconciliation must see the Doses just outside the interval, or a manual Dose at its edge
 /// would lose the Dose that supersedes it. In the hour DST repeats, Glooko's copy can be an hour off.
 func reconciledDoses(in interval: ClosedRange<Date>, echoes: Set<GlookoEcho>, glookoTimeZone: TimeZone?, raw: (ClosedRange<Date>) -> [InsulinDose]) -> [InsulinDose] {
-    let margin: TimeInterval = 3 * 3600
-    let widened = interval.lowerBound.addingTimeInterval(-margin)...interval.upperBound.addingTimeInterval(margin)
+    let widened = interval.lowerBound.addingTimeInterval(-doseReconciliationMargin)...interval.upperBound.addingTimeInterval(doseReconciliationMargin)
     return reconcileDoses(raw(widened), echoes: echoes, glookoTimeZone: glookoTimeZone).filter { interval.contains($0.timestamp) }
 }
 
@@ -63,6 +65,7 @@ public struct DoseDeletion: Equatable, Sendable {
 
     public var isManual: Bool { id.hasPrefix(manualDoseIdPrefix) }
     public var isScanned: Bool { id.hasPrefix(scannedDoseIdPrefix) }
+    public var isFromGlooko: Bool { !isManual && !isScanned }
 }
 
 struct DoseTombstone: Codable {

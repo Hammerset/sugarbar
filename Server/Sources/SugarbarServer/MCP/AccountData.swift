@@ -11,6 +11,7 @@ struct AccountData: Sendable {
 
     static let mealKind = "meal"
     static let manualDoseKind = "manualDose"
+    static let penDoseKind = "penDose"
 
     func readings(in range: ClosedRange<Date>) async throws -> [SugarbarCore.Reading] {
         let from = Int64(range.lowerBound.timeIntervalSince1970.rounded(.down))
@@ -36,7 +37,7 @@ struct AccountData: Sendable {
         )
         var doses: [InsulinDose] = []
         for try await payload in rows.decode(String.self) {
-            if let dose = try? JSONDecoder().decode(InsulinDose.self, from: Data(payload.utf8)), !dose.isManual { doses.append(dose) }
+            if let dose = try? JSONDecoder().decode(InsulinDose.self, from: Data(payload.utf8)), dose.isFromGlooko { doses.append(dose) }
         }
         return doses
     }
@@ -44,6 +45,14 @@ struct AccountData: Sendable {
     func manualDoses(in range: ClosedRange<Date>) async throws -> [InsulinDose] {
         try await records(Self.manualDoseKind, in: range).compactMap { id, payload in
             guard let dose = try? payload.decode(InsulinDose.self), dose.isManual, dose.id == id else { return nil }
+            return dose
+        }
+    }
+
+    /// Every entry Sugarbar scanned from a pen, those left out included.
+    func scannedDoses(in range: ClosedRange<Date>) async throws -> [InsulinDose] {
+        try await records(Self.penDoseKind, in: range).compactMap { id, payload in
+            guard let dose = try? payload.decode(InsulinDose.self), dose.isScanned, dose.id == id else { return nil }
             return dose
         }
     }
@@ -119,7 +128,7 @@ struct AccountData: Sendable {
         return settings
     }
 
-    /// The Glooko bridge's per-item status (`meal/<id>`, `manualDose/<id>`) and the time zone the apps set.
+    /// The Glooko bridge's per-item status (`meal/<id>`, `manualDose/<id>`, `penDose/<id>`) and the time zone the apps set.
     func glooko() async throws -> GlookoView {
         let rows = try await db.query(
             """
@@ -142,14 +151,16 @@ struct AccountData: Sendable {
         return view
     }
 
-    /// History as the apps hold it: Readings, Glooko and manual Doses, with the bridge's echoes so
+    /// History as the apps hold it: Readings, scanned, Glooko and manual Doses, with the bridge's echoes so
     /// `doses(in:)` reconciles exactly as the apps do.
     func history(in range: ClosedRange<Date>, glooko: GlookoView) async throws -> InMemoryHistoryStore {
         let history = InMemoryHistoryStore()
-        let widened = range.lowerBound.addingTimeInterval(-manualDoseMatchTolerance)...range.upperBound.addingTimeInterval(manualDoseMatchTolerance)
+        let widened = range.lowerBound.addingTimeInterval(-doseReconciliationMargin)...range.upperBound.addingTimeInterval(doseReconciliationMargin)
         history.append(readings: try await readings(in: range))
         history.append(doses: try await glookoDoses(in: widened))
         history.append(doses: try await manualDoses(in: widened))
+        history.append(doses: try await scannedDoses(in: widened))
+        history.updateGlookoZones { $0.bridge = glooko.settings?.timeZone }
         history.setGlookoEchoes(glooko.echoes)
         return history
     }
@@ -162,5 +173,5 @@ struct GlookoView: Sendable {
     var echoes: Set<GlookoEcho> { Set(items.values.flatMap { $0.echoes ?? [] }) }
 
     func state(of meal: Meal) -> GlookoItemState? { items["meal/\(meal.id.uuidString)"]?.state }
-    func state(of dose: InsulinDose) -> GlookoItemState? { items["manualDose/\(dose.id)"]?.state }
+    func state(of dose: InsulinDose) -> GlookoItemState? { items["\(dose.isScanned ? "penDose" : "manualDose")/\(dose.id)"]?.state }
 }

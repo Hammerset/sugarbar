@@ -205,12 +205,12 @@ private typealias JSON = SugarbarServer.JSONValue
     }
 }
 
-private struct RPCReply {
-    let result: [String: JSON]?
+struct RPCReply {
+    let result: [String: SugarbarServer.JSONValue]?
     let error: Int64?
 }
 
-private extension TestClientProtocol {
+extension TestClientProtocol {
     func mcp(token: String?, _ method: String) async throws -> TestResponse {
         try await mcp(token: token, body: #"{"jsonrpc":"2.0","id":1,"method":"\#(method)"}"#)
     }
@@ -221,7 +221,7 @@ private extension TestClientProtocol {
         return try await execute(uri: "/mcp", method: .post, headers: headers, body: ByteBuffer(string: body))
     }
 
-    func rpc(token: String, _ method: String, _ params: [String: JSON] = [:]) async throws -> RPCReply {
+    func rpc(token: String, _ method: String, _ params: [String: SugarbarServer.JSONValue] = [:]) async throws -> RPCReply {
         let message = JSON.object(["jsonrpc": .string("2.0"), "id": .int(7), "method": .string(method), "params": .object(params)])
         let response = try await mcp(token: token, body: String(decoding: try JSONEncoder().encode(message), as: UTF8.self))
         guard response.status == .ok else { throw UnexpectedStatus(status: response.status, body: String(buffer: response.body)) }
@@ -232,7 +232,7 @@ private extension TestClientProtocol {
     }
 
     /// The text a tool returns; a tool error's message is returned the same way.
-    func tool(token: String, _ name: String, _ arguments: [String: JSON]) async throws -> String {
+    func tool(token: String, _ name: String, _ arguments: [String: SugarbarServer.JSONValue]) async throws -> String {
         let reply = try await rpc(token: token, "tools/call", ["name": .string(name), "arguments": .object(arguments)])
         guard case .array(let content)? = reply.result?["content"], let text = content.first?.objectValue?["text"]?.stringValue else {
             throw UnexpectedStatus(status: .ok, body: "no text from \(name)")

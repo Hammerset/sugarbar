@@ -34,7 +34,7 @@ struct DoseEntrySection: View {
     private var recentList: some View {
         let recent = model.recentManualDoses
         if !recent.isEmpty {
-            Text("Entered, not yet from Glooko")
+            Text("Entered, pen not yet read")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .help(DoseEntryFields.note)

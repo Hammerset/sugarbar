@@ -119,7 +119,7 @@ private struct SnapshotBuilder {
         return [
             "# Sugarbar snapshot, last \(window.label)",
             "Taken \(format(now, "EEE yyyy-MM-dd HH:mm")) local time, \(timeZone.identifier) (\(utc)); covers \(format(viewStart, "EEE HH:mm"))–\(format(now, "HH:mm")).",
-            "Units: glucose mmol/L, insulin units (u), carbs grams (g). Doses include pen injections only after the pen is synced over NFC, plus Doses entered by hand in sugarbar, so recent pen Doses may be missing. Meals only if logged.",
+            "Units: glucose mmol/L, insulin units (u), carbs grams (g). Doses include pen injections only after the pen is scanned over NFC (in sugarbar or into Glooko), plus Doses entered by hand in sugarbar, so recent pen Doses may be missing. Meals only if logged.",
         ].joined(separator: "\n")
     }
 

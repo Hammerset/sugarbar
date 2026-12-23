@@ -40,6 +40,7 @@ enum Sync {
     /// The kinds the apps write; `glookoStatus` and `glookoBridge` are the server's own.
     static let kinds: Set<String> = [
         "meal", "manualDose", "thresholds", "therapy", "dosing", "alerts", "therapyLearning", "therapyProposal", "historyUpload", "glookoSettings",
+        "penDose", "pen",
     ]
 
     static func handle(request: Request, context: AppContext, db: PostgresClient) async throws -> SyncResponse {
