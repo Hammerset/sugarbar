@@ -75,6 +75,24 @@ private typealias JSON = SugarbarServer.JSONValue
         }
     }
 
+    @Test func otherFoodsOnAMealReplaceItsFigures() async throws {
+        let token = try await createAccount()
+        try await withServer { client in
+            let bread = try id(in: try await client.tool(token: token, "save_food", ["name": .string("Bread"), "basis": .string("portion"), "carbs_g": .int(45), "fat_g": .int(9)]))
+            let stew = try id(in: try await client.tool(token: token, "save_food", ["name": .string("Stew")]))
+            _ = try await client.tool(token: token, "log_meal", ["foods": .array([.object(["food_id": .string(bread)])])])
+            let logged = try #require(try await stored(Meal.self, "meal", client, token).first)
+            let change: [String: JSON] = ["id": .string(logged.id.uuidString), "foods": .array([.object(["food_id": .string(stew)])])]
+
+            #expect(try await client.tool(token: token, "edit_meal", change).contains("not all known"))
+            #expect(try await stored(Meal.self, "meal", client, token).first == logged)
+
+            _ = try await client.tool(token: token, "edit_meal", change.merging(["carbs_g": .int(20)]) { $1 })
+            let edited = try #require(try await stored(Meal.self, "meal", client, token).first)
+            #expect(edited.carbsGrams == 20 && edited.fatGrams == nil && edited.summary == "Stew")
+        }
+    }
+
     @Test func changingAFoodKeepsTheRest() async throws {
         let token = try await createAccount()
         let history = StableDays(days: 0)

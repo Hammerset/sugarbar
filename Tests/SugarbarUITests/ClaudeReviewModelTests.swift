@@ -131,6 +131,16 @@ private final class ReviewServer: HTTPTransport {
         #expect(context.contains("1 clean of"), "\(context)")
     }
 
+    @Test(arguments: [200, 503]) func anAnswerAfterSigningOutIsDropped(status: Int) async throws {
+        let holder = Mutex<GlucoseModel?>(nil)
+        let server = ReviewServer(status: status) { await holder.withLock { $0 }?.signOut() }
+        let model = await makeModel(server)
+        holder.withLock { $0 = model }
+        await model.askClaudeForReview()
+        #expect(server.asked.withLock { $0.count } == 1)
+        #expect(model.claudeReview == .none)
+    }
+
     @Test func aFailureKeepsTheDefaultForecastAndSaysWhy() async throws {
         let model = await makeModel(ReviewServer(status: 503))
         await model.askClaudeForReview()

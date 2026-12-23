@@ -77,7 +77,7 @@ enum WriteTools {
     static let editMeal = MCPTool(
         name: "edit_meal",
         title: "Edit a meal",
-        description: "Changes the given fields of a Meal (id from get_meals); others stay as they are. Pass an empty note to clear it.",
+        description: "Changes the given fields of a Meal (id from get_meals); others stay as they are, but new foods replace all its figures, so carbs_g is needed when their carbs are not all known. Pass an empty note to clear it.",
         properties: MCPTools.timeZoneProperty.merging(mealProperties) { $1 }.merging([
             "id": Schema.string("The Meal's id."),
         ]) { $1 },
@@ -88,6 +88,12 @@ enum WriteTools {
         let old = try await existingMeal(tool, arguments)
         var fields = try MealFields(arguments)
         try await fields.addFoods(arguments, tool: tool, keepingNote: true)
+        // Other Foods bring their own figures: those of the old ones must not stay behind under the new names.
+        let hasNewFoods = fields.foods?.isEmpty == false
+        if hasNewFoods {
+            guard fields.carbs != nil else { throw ToolError("carbs_g is required: the carbs of these foods are not all known") }
+            if fields.note == nil, let was = old.foods, !was.isEmpty, old.summary == foodNames(was) { fields.note = fields.foods.map(foodNames) }
+        }
         let time = try arguments.date("time", in: clock) ?? old.timestamp
         let state = fields.state ?? old.state
         if time != old.timestamp || state != old.state { try checkMealTime(time, state: state, now: tool.now) }
@@ -97,14 +103,14 @@ enum WriteTools {
             carbsGrams: fields.carbs ?? old.carbsGrams,
             summary: fields.note ?? old.summary,
             estimatedCarbsGrams: old.estimatedCarbsGrams,
-            fatGrams: fields.fat ?? old.fatGrams,
-            proteinGrams: fields.protein ?? old.proteinGrams,
-            energyKcal: fields.kcal ?? old.energyKcal,
+            fatGrams: fields.fat ?? (hasNewFoods ? nil : old.fatGrams),
+            proteinGrams: fields.protein ?? (hasNewFoods ? nil : old.proteinGrams),
+            energyKcal: fields.kcal ?? (hasNewFoods ? nil : old.energyKcal),
             absorption: old.absorption,
             carbAbsorption: fields.absorption ?? old.carbAbsorption,
             state: state,
             plan: old.plan,
-            fibreGrams: fields.fibre ?? old.fibreGrams,
+            fibreGrams: fields.fibre ?? (hasNewFoods ? nil : old.fibreGrams),
             foods: fields.foods ?? old.foods
         )
         guard meal != old else { return "Nothing to change: " + MCPTools.mealLine(old, clock: clock, glooko: nil) }
@@ -223,6 +229,8 @@ enum WriteTools {
         "\(formatTherapyNumber(range.lowerBound))–\(formatTherapyNumber(range.upperBound))"
     }
 
+    static func foodNames(_ foods: [MealFood]) -> String { foods.map(\.name).joined(separator: ", ") }
+
     struct MealFields {
         var carbs, fat, protein, kcal, fibre: Double?
         var foods: [MealFood]?
@@ -270,7 +278,7 @@ enum WriteTools {
             kcal = kcal ?? total.energyKcal
             fibre = fibre ?? total.fibreGrams
             absorption = absorption ?? main.food.carbAbsorption
-            if note == nil, !keepingNote { note = foods.map(\.name).joined(separator: ", ") }
+            if note == nil, !keepingNote { note = foodNames(foods) }
         }
     }
 

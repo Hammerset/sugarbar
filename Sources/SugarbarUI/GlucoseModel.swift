@@ -62,6 +62,8 @@ open class GlucoseModel {
     private let forecastLog: ForecastLogStore
     private let claudeReviewLog: ClaudeReviewLog
     private let syncTransport: HTTPTransport
+    /// The question being asked. Signing out clears it, so a late answer is dropped.
+    @ObservationIgnored private var claudeReviewRequest: UUID?
     @ObservationIgnored private var claudeReviewCheck: (configuration: SyncConfiguration, at: Date)?
     private let client: LibreLinkUpClient
     private let alerter: GlucoseAlerter?
@@ -453,6 +455,7 @@ open class GlucoseModel {
         sensorActivation = nil
         forecast = nil
         claudeReview = .none
+        claudeReviewRequest = nil
         availableConnections = []
         isSignedIn = libreCredentials() != nil
         if platform.pollsWhileSignedOut {
@@ -589,8 +592,11 @@ open class GlucoseModel {
             return claudeReview = .failed("Set up Sync to ask Claude.")
         }
         claudeReview = .asking
+        let id = UUID()
+        claudeReviewRequest = id
         // `foodLearning` can be older than the Readings that have synced since.
         foodLearning = await learnedFoods(priority: .userInitiated)
+        guard claudeReviewRequest == id else { return }
         guard let forecast else { return claudeReview = .failed("There is no Forecast to review now.") }
         let question = claudeReviewQuestion(
             history: historyStore, meals: meals, forecast: forecast, settings: settings,
@@ -598,9 +604,11 @@ open class GlucoseModel {
         )
         do {
             let answer = try await SyncClient(configuration: configuration, transport: syncTransport).claudeReview(question.request)
+            guard claudeReviewRequest == id else { return }
             now = Date()
             showClaudeReview(ClaudeReview(answer, to: question))
         } catch {
+            guard claudeReviewRequest == id else { return }
             logDiagnostic("claude review", error)
             claudeReview = .failed(claudeReviewFailure(error))
         }
