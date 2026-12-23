@@ -18,22 +18,36 @@ struct RecordBatch {
         deleted.append(isDeleted)
         payloads.append(String(decoding: try JSONEncoder().encode(isDeleted ? JSONValue.object([:]) : payload), as: UTF8.self))
     }
+
+    /// Without the records whose "kind/id" is in `keys`.
+    func without(_ keys: Set<String>) -> RecordBatch {
+        guard !keys.isEmpty else { return self }
+        let kept = kinds.indices.filter { !keys.contains("\(kinds[$0])/\(ids[$0])") }
+        return RecordBatch(
+            kinds: kept.map { kinds[$0] }, ids: kept.map { ids[$0] }, times: kept.map { times[$0] },
+            deleted: kept.map { deleted[$0] }, payloads: kept.map { payloads[$0] }
+        )
+    }
 }
 
 enum Records {
-    static let lock: Int32 = 1
+    private static let lockSpace: Int32 = 1
+
+    /// Writers for one account take turns until commit, so seqs become visible in
+    /// the order they were handed out and a cursor can never pass an uncommitted one.
+    static func lock(accountId: Int64, on connection: PostgresConnection, logger: Logger) async throws {
+        try await connection.query(
+            "SELECT pg_advisory_xact_lock(\(lockSpace), \(Int32(truncatingIfNeeded: accountId)))",
+            logger: logger
+        )
+    }
 
     /// Latest `updatedAt` wins; an equal one keeps the stored record. Must run inside a transaction.
     /// The server's own writes always land, at least a millisecond after the stored copy, so two
     /// writes in one tick both reach the devices.
     static func store(_ batch: RecordBatch, accountId: Int64, on connection: PostgresConnection, logger: Logger, serverWrite: Bool = false) async throws {
         guard !batch.isEmpty else { return }
-        // Writers for one account take turns until commit, so seqs become visible in
-        // the order they were handed out and a cursor can never pass an uncommitted one.
-        try await connection.query(
-            "SELECT pg_advisory_xact_lock(\(lock), \(Int32(truncatingIfNeeded: accountId)))",
-            logger: logger
-        )
+        try await lock(accountId: accountId, on: connection, logger: logger)
         if serverWrite {
             try await connection.query(
                 """

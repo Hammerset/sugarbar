@@ -28,6 +28,8 @@ private struct NoCredentials: CredentialStore {
             platform: .init(signedOutMessage: "Signed out", pollsWhileSignedOut: false),
             settingsStore: settingsStore,
             mealStore: InMemoryMealStore(),
+            foodStore: FoodStore(),
+            noteStore: ContextNoteStore(),
             historyStore: InMemoryHistoryStore(),
             storageGate: gate,
             alerter: nil,

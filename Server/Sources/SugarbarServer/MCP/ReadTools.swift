@@ -2,7 +2,7 @@ import Foundation
 import SugarbarCore
 
 enum MCPTools {
-    static let all: [MCPTool] = [summary, glucose, doses, meals, stateAt, learnedTherapy] + WriteTools.all
+    static let all: [MCPTool] = [summary, glucose, doses, meals, stateAt, learnedTherapy] + PersonalTools.all + WriteTools.all
 
     static let timeZoneProperty: [String: JSONValue] = [
         "time_zone": Schema.string("IANA time zone for reading and showing times. Defaults to the one the apps set (Glooko settings), else the server's."),
@@ -26,7 +26,8 @@ enum MCPTools {
         title: "Snapshot for dose estimation",
         description: """
         The app's "Copy for Claude" snapshot, computed from synced data: glucose now with trend and rate, glucose over the window, \
-        every Dose and Meal, Insulin and Carbs on Board, the Forecast, Therapy Settings and learned suggestions the user has not accepted. \
+        every Dose and Meal, the foods in them with how glucose went after them before, illness and other noted context, \
+        Insulin and Carbs on Board, the Forecast, Therapy Settings and learned suggestions the user has not accepted. \
         Start here when helping estimate a bolus.
         """,
         properties: timeZoneProperty.merging([
@@ -42,9 +43,15 @@ enum MCPTools {
         let history = try await tool.data.history(in: now.addingTimeInterval(-lookback)...now, glooko: glooko)
         let meals = try await tool.data.meals(in: now.addingTimeInterval(-lookback)...now.addingTimeInterval(86400))
         let view = window.interval(endingAt: now)
+        let foods = try await tool.data.foods()
+        let notes = try await tool.data.contextNotes()
         let forecast = forecastFromHistory(history, meals: meals, sensorActivation: nil, settings: settings, now: now)
         let estimate = estimateTherapy(history: history, meals: meals, settings: settings, now: now)
         let learning = learnForecastParameters(history: history, meals: meals, settings: settings, now: now)
+        let inView = Set(meals.filter { $0.timestamp >= view.lowerBound }.flatMap { $0.foods ?? [] }.map(\.foodId))
+        let foodLearning = try await tool.data.foodLearning(
+            foods.filter { inView.contains($0.id) }, notes: notes, settings: settings, glooko: glooko, now: now, timeZone: clock.timeZone
+        )
         return claudeSnapshot(
             readings: history.readings(in: view),
             doses: history.doses(in: view),
@@ -54,6 +61,9 @@ enum MCPTools {
             forecast: forecast,
             forecastReview: nil,
             settings: settings,
+            foods: foods,
+            foodLearning: foodLearning,
+            notes: notes,
             suggestions: settings.visibleSuggestions(estimate, forecastLearning: learning),
             window: window,
             now: now,
@@ -186,7 +196,7 @@ enum MCPTools {
         name: "get_meals",
         title: "Meals",
         description: """
-        Meals over a time range, oldest first: id, time, carbs, fat, protein, energy, carb absorption speed, note, \
+        Meals over a time range, oldest first: id, time, carbs, fat, protein, energy, carb absorption speed, note, the foods it was made of, \
         whether eaten or planned (with the planned dose), and Glooko state.
         """,
         properties: rangeProperties(defaultHours: 24)
@@ -208,9 +218,9 @@ enum MCPTools {
 
     static func mealLine(_ meal: Meal, clock: LocalClock, glooko: GlookoView?) -> String {
         var parts = ["\(clock.format(meal.timestamp, "HH:mm")) \(formatGrams(meal.carbsGrams)) g carbs"]
-        let note = meal.summary.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        if !note.isEmpty { parts[0] += " \"\(note)\"" }
-        if let macros = macroLine(fat: meal.fatGrams, protein: meal.proteinGrams, energy: meal.energyKcal) { parts.append(macros) }
+        if !meal.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts[0] += " " + quotedText(meal.summary, limit: 1000) }
+        if let macros = macroLine(fat: meal.fatGrams, protein: meal.proteinGrams, energy: meal.energyKcal, fibre: meal.fibreGrams) { parts.append(macros) }
+        if let foods = meal.foods, !foods.isEmpty { parts.append("foods " + mealFoodsLine(foods)) }
         parts.append("absorption \(meal.carbAbsorption.rawValue)")
         parts.append(meal.state.rawValue)
         if let dose = meal.plan?.doseText { parts.append(dose) }
@@ -278,7 +288,7 @@ enum MCPTools {
         var outlook: [String] = []
         if forecast.eventual.isFinite { outlook.append("settles around \(formatMmolPerL(forecast.eventual))") }
         if let rate = forecast.trendRate { outlook.append("CGM trend \(String(format: "%+.2f", rate)) mmol/L per min") }
-        if let low = forecast.lowCrossing { outlook.append("below \(formatMmolPerL(thresholds.low)) at \(clock.format(low, "HH:mm"))") }
+        if let low = forecast.lowWarningCrossing { outlook.append("below \(formatMmolPerL(thresholds.low)) at \(clock.format(low, "HH:mm"))") }
         if let high = forecast.highCrossing { outlook.append("above \(formatMmolPerL(thresholds.high)) at \(clock.format(high, "HH:mm"))") }
         if forecast.isUncertain { outlook.append("trend and model disagree, less certain than usual") }
         if !outlook.isEmpty { lines.append("Forecast " + outlook.joined(separator: "; ") + ".") }

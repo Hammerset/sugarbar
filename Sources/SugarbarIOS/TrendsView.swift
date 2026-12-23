@@ -31,6 +31,7 @@ struct TrendsView: View {
                         doses: model.chartDoses(window: window),
                         meals: model.chartMeals(window: window),
                         forecast: model.chartForecast(window: window),
+                        reviewedForecast: model.chartReviewedForecast(window: window),
                         thresholds: thresholds,
                         latest: model.latest,
                         valueTint: model.content.tint,
@@ -40,6 +41,8 @@ struct TrendsView: View {
                     )
                     windowPicker
                     ForecastCaption(forecast: model.forecast, therapyComplete: model.settings.therapy.isComplete)
+                        .font(.footnote)
+                    ClaudeReviewSection(model: model)
                         .font(.footnote)
                     QuickActionBar([
                         .logDose { showDoseLog = true },
@@ -136,6 +139,7 @@ struct TrendsView: View {
             settings: model.settings,
             meals: model.meals,
             now: model.now,
+            settingsConflicts: model.sync.status.conflicts,
             syncErrors: [model.healthKitError].compactMap { $0 }
         )
     }

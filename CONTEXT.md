@@ -73,15 +73,27 @@ A connected insulin pen (NovoPen 6) whose memory is synced to the Glooko app ove
 _Avoid_: device (too generic), smart pen.
 
 **Meal**:
-Carbohydrates eaten at a point in time, in grams, with a short description, and fat and protein when the user enters them. Logged by hand on the phone or the Mac. Each Meal has a **Carb Absorption** speed: fast (about 1.5 h), normal (about 3 h) or slow/fatty (about 4.5 h: pasta, pizza, creamy or fatty dishes), each with its own time in Therapy Settings; normal unless the user picks another. Meals logged by an earlier app version may also carry the carb **Estimate** Claude made then, energy and an absorption class; these are kept but no longer produced. A saved Meal can be edited or deleted. A Meal is either **eaten** or a **Meal Plan**.
+Carbohydrates eaten at a point in time, in grams, with a short description, and fat and protein when the user enters them. Logged by hand on the phone or the Mac, or through Claude, and optionally made of saved **Foods**, which fill in its figures. Each Meal has a **Carb Absorption** speed: fast (about 1.5 h), normal (about 3 h) or slow/fatty (about 4.5 h: pasta, pizza, creamy or fatty dishes), each with its own time in Therapy Settings; normal unless the user picks another. Meals logged by an earlier app version may also carry the carb **Estimate** Claude made then, energy and an absorption class; these are kept but no longer produced. A saved Meal can be edited or deleted. A Meal is either **eaten** or a **Meal Plan**.
 _Avoid_: food log, entry, carbs (the number, not the event).
+
+**Food**:
+A food the user has saved so its figures need not be looked up again: a name (and other names it goes by), carbs, fat, protein, fibre and energy per 100 g as on a label (per portion only when the weight is not known), optionally what a portion weighs, where the figures come from and free notes. A figure nobody entered is unknown and is shown as unknown, never as zero. A **Meal** can be made of Foods; it keeps its own copy of each Food's name, amount and figures, so editing or deleting a Food never changes a past Meal. Kept as one synced record each.
+_Avoid_: recipe, product, ingredient.
+
+**Context Note**:
+Something about the user worth knowing when reading their glucose: an event with a time (illness, exercise, stress, alcohol, medication, sensor or injection site trouble, other) or a standing fact (about the user or their therapy). Free text with an optional end. Shown to Claude as the user's own words; it never changes a number by itself, except that a Meal it covers does not count as a clean **Food Occasion**.
+_Avoid_: diary, journal, memory.
+
+**Food Occasion**:
+One eaten Meal with a Food and what glucose did in the hours after it, worked out from **History** each time and never stored. It is *clean* only when nothing else explains the curve: no other Meal or Bolus near it, a Bolus logged for it, Readings without gaps, steady glucose before, the Food's own figures, no Context Note or **Excluded Day** over it, and old enough that late Pen Doses have arrived. Occasions that are not clean are listed with the reason and left out of the summary.
+_Avoid_: experiment, sample.
 
 **Meal Plan**:
 A Meal described before eating it, with the dose the user settled on, how much of it is logged, and (for a split dose) when to take the rest. Until its planned time it is not eaten: it is off the graph, the totals, Learned Estimates and Apple Health, and its carbs are not Carbs on Board. The **Forecast** does count it once its planned time is within the 3 hours it shows. At its planned time it turns into the eaten Meal with the same id by itself, with no confirmation, keeping the plan's numbers; a plan the app only sees more than 6 hours late (`mealPlanLifetime`) is taken as never eaten and stays a plan. So a plan the user will not eat after all has to be deleted or moved before its time. **Eating Now** is the other entry mode next to planning ("log this Meal as eaten"), and the title when a plan is opened and saved as eaten ahead of its time, with what was actually eaten.
 _Avoid_: draft, pending meal, future meal.
 
 **Suggested Dose**:
-The app's calculation of a Bolus for a Meal Plan: carbs ÷ carb ratio, plus (current glucose − target) ÷ insulin sensitivity (negative below target), minus Insulin on Board (never more than the first two add up to), never below zero, capped at the maximum single dose and rounded down to the pen step. Every part is shown. Withheld without Therapy Settings, a fresh Reading, during a Sensor State, at LO/HI, and when glucose is Low (treat the low first). A calculation for the user to check, never logged until they log the Dose. Its Insulin on Board counts only Doses in sugarbar, so the card always says so and offers to log an earlier Dose, in orange when the newest Glooko pen Dose is over 6 hours old and nothing was entered since.
+The app's calculation of a Bolus for a Meal Plan: carbs ÷ carb ratio, plus (current glucose − target) ÷ insulin sensitivity (negative below target), minus Insulin on Board (never more than the first two add up to), never below zero, capped at the maximum single dose and rounded down to the pen step. Every part is shown. Withheld without Therapy Settings, a fresh Reading, during a Sensor State, at LO/HI, and when glucose is Low (treat the low first). A calculation for the user to check, never logged until they log the Dose. How glucose responded to the Meal's Foods before is shown beside it and never changes it. Its Insulin on Board counts only Doses in sugarbar, so the card always says so and offers to log an earlier Dose, in orange when the newest Glooko pen Dose is over 6 hours old and nothing was entered since.
 _Avoid_: recommendation, prescription, bolus advice.
 
 **Dose Settings**:
@@ -93,7 +105,7 @@ Shown inside Dose entry, before saving a Bolus, when Insulin on Board at the Dos
 _Avoid_: stacking alert (it is not an **Alert**), IOB warning.
 
 **Estimate**:
-A carb figure Claude proposed for a Meal in earlier app versions, before the user reviewed it. Still stored on those Meals; the apps no longer call Claude, and AI analysis goes through the **Sync Server**'s MCP endpoint instead.
+A carb figure Claude proposed for a Meal in earlier app versions, before the user reviewed it. Still stored on those Meals; the apps no longer ask Claude for carbs. What they can ask for is a **Claude Review**.
 _Avoid_: result, answer, prediction.
 
 **History**:
@@ -133,8 +145,12 @@ The record of changes to Therapy Settings, each with its date, old and new value
 _Avoid_: history (that is History), audit trail.
 
 **Forecast**:
-Where glucose is predicted to head, in 5-minute points from the latest Reading until every Dose and Meal has finished acting (at least 3 hours): the summed effect of Bolus insulin, Meal carbs (each at its own Carb Absorption speed; a **Meal Plan** counts from its planned time, also one due within the next 3 hours) and recent momentum (the part of the CGM trend that insulin and carbs do not explain, at full weight at first and gone after 30 minutes). A **retrospective correction** slows the remaining carbs when glucose fell faster over the last 30 minutes than predicted, and speeds them up when it rose faster, easing back over an hour. Every point has an uncertainty range that widens with time and when trend and model disagree; past a set margin the Forecast is **uncertain** and says so. Carries the eventual (settled) value and the first predicted crossing of the low and high thresholds, and next to them the same curve without Meal Plans still ahead, which is what the low **Early Warnings** read. Its Carbs on Board are only carbs already counted as eaten. Says where glucose is heading; how much insulin to take is the separate **Suggested Dose**. The graph draws the first 3 hours dashed past the latest Reading on the 4h, 12h and 24h Ranges.
+Where glucose is predicted to head, in 5-minute points from the latest Reading until every Dose and Meal has finished acting (at least 3 hours): the summed effect of Bolus insulin, Meal carbs (each at its own Carb Absorption speed; a **Meal Plan** counts from its planned time, also one due within the next 3 hours) and recent momentum (the part of the CGM trend that insulin and carbs do not explain, at full weight at first and gone after 30 minutes). A **retrospective correction** slows the remaining carbs when glucose fell faster over the last 30 minutes than predicted, and speeds them up when it rose faster, easing back over an hour. Every point has an uncertainty range that widens with time and when trend and model disagree; past a set margin the Forecast is **uncertain** and says so. Carries the eventual (settled) value and the first predicted crossing of the low and high thresholds, and next to them the same curve without Meal Plans still ahead, which is what the low **Early Warnings** read. Its Carbs on Board are only carbs already counted as eaten. What is remembered about a Meal's **Foods** never changes it. Says where glucose is heading; how much insulin to take is the separate **Suggested Dose**. The graph draws the first 3 hours dashed past the latest Reading on the 4h, 12h and 24h Ranges.
 _Avoid_: prediction (fine in prose, not as a type), projection.
+
+**Claude Review**:
+A second opinion on the **Forecast** that the user asks for with a button. Claude gets what matters for the next hours through the **Sync Server** and may change two inputs, a Meal's Carb Absorption speed and how strongly insulin acts (70–130% of the setting), each with a reason and evidence, or none. The app's own Forecast calculation then draws the reviewed curve beside the default. Temporary: gone after 30 minutes or when a Dose, Meal, Therapy Settings or the Reference Range changes. Off unless the Sync Server has an Anthropic key.
+_Avoid_: AI forecast, prediction (Claude gives no glucose values), Forecast Review (that is the **Track Record**), Suggestion.
 
 **Forecast Log**:
 Each device's own record of the Forecasts it made: what each predicted up to 2 hours ahead and what it knew (Insulin and Carbs on Board, trend, Meals and Boluses still acting, the settings used). One per 5 minutes, kept about 90 days, never synced.
@@ -177,12 +193,16 @@ Grams of logged Meal carbs not yet absorbed at a moment, with each Meal absorbin
 _Avoid_: COB in UI text, active carbs.
 
 **Claude Snapshot**:
-The plain-text account of the chart's selected range that **Copy for Claude** puts on the clipboard for pasting into a Claude chat: glucose now and in view (thinned by range), every **Dose** and **Meal** (open **Meal Plans** apart), **Insulin on Board**, **Carbs on Board**, the **Forecast**, **Therapy Settings**, **Dose Settings** and pending Suggestions. Optionally led by a request for a dose estimate. The app sends it nowhere.
+The plain-text account of the chart's selected range that **Copy for Claude** puts on the clipboard for pasting into a Claude chat: glucose now and in view (thinned by range), every **Dose** and **Meal** (open **Meal Plans** apart), **Insulin on Board**, **Carbs on Board**, the **Forecast**, **Therapy Settings**, **Dose Settings** and pending Suggestions, and the Context Notes and Foods in view. Optionally led by a request for a dose estimate. The app sends it nowhere.
 _Avoid_: export, report, dump.
 
 **Sync**:
-Keeping Meals, Manual Doses, Readings, Glooko Doses and the shared settings the same on every device through the **Sync Server**. Local-first: each device keeps working offline, and its edits wait in an outbox until the server confirms them. The latest edit of a record wins; a deletion is an edit. Opt-in per device.
+Keeping Meals, Manual Doses, Foods, Context Notes, Readings, Glooko Doses and the shared settings the same on every device through the **Sync Server**. Local-first: each device keeps working offline, and its edits wait in an outbox until the server confirms them. The latest edit of a record wins; a deletion is an edit. Settings are different: the Sync Server's copy is the one that counts, the device's is a copy to use offline, and a change says which version it was made from. Two changes made apart become a **Settings Conflict** or are merged, never dropped silently. Opt-in per device; without it a device's settings are its own, and the app says so.
 _Avoid_: backup, cloud, import (that is **Backfill**).
+
+**Settings Conflict**:
+Therapy Settings, Dose Settings or the Reference Range changed on this device and on the Sync Server without either change knowing of the other, or found different at **First Contact**. Both apps show the two values and ask; until the user picks, the device uses its own and everything else the server's, and the Suggested Dose says so. The pick is recorded in the Change Log and as a **Therapy Version**. Alerts are merged switch by switch, and the Change Log, Therapy Versions and **Excluded Days** by entry, without asking.
+_Avoid_: merge conflict, sync error.
 
 **Sync Server**:
 The small server the user hosts (with Postgres behind it) that every device syncs with, reached with an access token per account. It stores records as given and never interprets them.
@@ -196,7 +216,7 @@ _Avoid_: Glooko sync (that is reading Doses from Glooko), export.
 A Manual Dose as it comes back from Glooko after the **Glooko Bridge** wrote it: a Glooko Dose without a Pen. Never counted, so a Dose is not counted twice.
 
 **First Contact**:
-A device's first Sync with a Sync Server. Meals and Manual Doses already on the device go up stamped with their own time; settings go up only when the server has none and they are not the defaults, so a fresh install never overwrites real settings.
+A device's first Sync with a Sync Server. Meals and Manual Doses already on the device go up stamped with their own time; settings go up only when the server has none and they are not the defaults, so a fresh install never overwrites real settings. When both have settings and they differ, therapy values become a **Settings Conflict**; a section still at its defaults, wiped or unreadable takes the server's without asking.
 _Avoid_: initial import, onboarding.
 
 ## Relationships
@@ -213,10 +233,12 @@ _Avoid_: initial import, onboarding.
 - A **Dose** is independent of any **Reading**; the graph overlays Doses on Readings by time only.
 - Doses are only as fresh as the last **Pen** sync — there is no Staleness notion for them.
 - A **Meal** is independent of any **Reading** or **Dose**; the graph overlays all three by time only.
+- A **Meal** may name the **Foods** it is made of. How glucose went after them before informs the user and Claude; it changes no number by itself.
 - A **Meal Plan** becomes at most one eaten **Meal** (same id). Logging a Dose from a plan records the units on the plan; the rest of a split dose shows as a reminder until logged.
 - A **Stacking Warning** counts the same reconciled Doses with the same insulin curve, and the same eaten Meals with their absorption times, as the **Forecast**, so its Insulin on Board and Carbs on Board match; it leaves out the Forecast's slow-down of carbs fitted to recent Readings and its momentum; unlike the Forecast it needs no Reading, and without insulin sensitivity it shows Insulin on Board and the previous Bolus only.
 - A **Suggested Dose** needs complete **Therapy Settings**, a fresh in-range **Reading** above the low threshold, and the current **Insulin on Board**.
 - A **Forecast** needs complete **Therapy Settings** and a fresh **Reading**; there is none from a Stale Reading, a LO/HI Reading, or during a **Sensor State**.
+- A **Claude Review** never changes the default **Forecast**, **Alerts**, the widget, the **Suggested Dose**, Meals or **Therapy Settings**. Each device logs both curves to compare them with what glucose did; that log is not synced.
 - A **Forecast** counts only **Bolus** Doses; **Basal** is assumed to cover background needs. A Pen Dose not yet synced to Glooko is missing from it unless it was entered as a **Manual Dose**, so a Forecast right after an unsynced, unentered Bolus reads too high.
 - Only eaten Meals with user-confirmed carbs count toward a **Meal Episode**.
 - A carb ratio is only learned given a sensitivity (the learned one when it has enough evidence, else the working one): one Meal Episode cannot separate the two.
@@ -229,7 +251,7 @@ _Avoid_: initial import, onboarding.
 - The **Forecast Log** stays on its device; **Sync** carries the settings it was made with, not the log.
 - A **Claude Snapshot** covers exactly the range selected on the chart; beyond 3 days, days before the last 3 collapse to one line each.
 - Meals live in each device's App Group (phone and widget; the Mac on its own). Eaten phone Meals are mirrored to Apple Health (carbs, plus fat, protein and energy when known), and editing or deleting one updates or removes its Health samples; Meal Plans and Mac Meals are not. With **Sync**, a Meal logged on one device reaches the other; the phone mirrors Meals that arrive through Sync to Apple Health too, and the Mac never writes Health. Eaten Meals reach Glooko only through the **Glooko Bridge**, and carbs logged in the Glooko app come back as Meals through it.
-- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log** with **Excluded Days**, **Therapy Versions**, a rejected **Calibration Proposal** and the latest **Therapy Proposal**; poll cadence, the followed connection, sign-ins and each device's record of posted **Alerts** stay per device. Push tokens go to the Sync Server directly, not through Sync; the server's record of **Server Alerts** is its own.
+- **Sync** carries thresholds, **Therapy Settings**, **Dose Settings**, alert settings (with a **Snooze**) and the **Change Log** with **Excluded Days**, **Therapy Versions**, a rejected **Calibration Proposal** and the latest **Therapy Proposal**; poll cadence, the followed connection, the accepted disclaimer, sign-ins, the Sync Server's address and token, and each device's record of posted **Alerts** stay per device. Push tokens go to the Sync Server directly, not through Sync; the server's record of **Server Alerts** is its own.
 
 ## Example dialogue
 

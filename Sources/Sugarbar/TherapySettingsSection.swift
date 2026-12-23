@@ -15,6 +15,7 @@ struct TherapySettingsSection: View {
     }
 
     var body: some View {
+        SettingsConflictSections(model: model, kinds: [.therapy, .dosing])
         if let proposal = model.therapyProposal {
             Section {
                 TherapyProposalRows(proposal: proposal, onApprove: model.approveTherapyProposal, onReject: model.rejectTherapyProposal)
@@ -50,9 +51,12 @@ struct TherapySettingsSection: View {
         } header: {
             Text("Therapy Settings (Forecast)")
         } footer: {
-            Text(TherapySettingsFields.note)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(TherapySettingsFields.note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                SettingsHomeLine(coordinator: model.sync)
+            }
         }
         .onChange(of: therapy) { didSave = false }
         .onChange(of: model.settings.therapy) { _, saved in therapy = saved }

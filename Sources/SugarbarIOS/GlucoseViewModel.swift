@@ -38,6 +38,8 @@ final class GlucoseViewModel: GlucoseModel {
             platform: .init(signedOutMessage: "Sign in to see your glucose", pollsWhileSignedOut: false),
             settingsStore: IOSStorage.gated.settings,
             mealStore: mealStore,
+            foodStore: IOSStorage.gated.foods,
+            noteStore: IOSStorage.gated.notes,
             historyStore: IOSStorage.history,
             storageGate: IOSStorage.gated.gate,
             alerter: alerter

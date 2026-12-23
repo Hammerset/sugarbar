@@ -47,27 +47,40 @@ struct SettingsView: View {
             .labelsHidden()
             .padding([.horizontal, .top], 20)
             .padding(.bottom, 4)
-            Form {
-                switch tab {
-                case .glucose:
-                    accountSection
-                    sensorSection
-                    referenceRangeSection
-                    pollingSection
-                    saveSection
-                    AlertsSection(model: model)
-                case .insulin:
-                    TherapySettingsSection(model: model)
-                    DosingSettingsSection(model: model)
-                case .accounts:
-                    SyncSection(model: model)
-                    generalSection
-                }
+            switch tab {
+            case .foods: NavigationStack { FoodsView(model: model) }
+            case .notes: NavigationStack { ContextNotesView(model: model) }
+            default: form
             }
-            .formStyle(.grouped)
         }
         .frame(width: 520)
         .frame(minHeight: 420, idealHeight: 760)
+    }
+
+    private var form: some View {
+        Form {
+            switch tab {
+            case .glucose:
+                SettingsConflictSections(model: model, kinds: [.thresholds, .alerts])
+                accountSection
+                sensorSection
+                referenceRangeSection
+                pollingSection
+                saveSection
+                AlertsSection(model: model)
+            case .insulin:
+                TherapySettingsSection(model: model)
+                DosingSettingsSection(model: model)
+            case .accounts:
+                SyncSection(model: model)
+                generalSection
+            case .foods, .notes: EmptyView()
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: model.settings.thresholds) { _, saved in
+            (urgentLow, low, high, urgentHigh) = (saved.urgentLow, saved.low, saved.high, saved.urgentHigh)
+        }
     }
 
     private var accountSection: some View {
@@ -197,12 +210,14 @@ struct SettingsView: View {
 }
 
 private enum SettingsTab: CaseIterable {
-    case glucose, insulin, accounts
+    case glucose, insulin, foods, notes, accounts
 
     var title: String {
         switch self {
         case .glucose: "Glucose & Alerts"
         case .insulin: "Insulin & Meals"
+        case .foods: "Foods"
+        case .notes: "Notes"
         case .accounts: "Accounts & Sync"
         }
     }

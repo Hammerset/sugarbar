@@ -11,6 +11,8 @@ struct AccountData: Sendable {
 
     static let mealKind = "meal"
     static let manualDoseKind = "manualDose"
+    static let foodKind = "food"
+    static let contextNoteKind = "contextNote"
 
     func readings(in range: ClosedRange<Date>) async throws -> [SugarbarCore.Reading] {
         let from = Int64(range.lowerBound.timeIntervalSince1970.rounded(.down))
@@ -54,6 +56,44 @@ struct AccountData: Sendable {
             return meal
         }
         .sorted { $0.timestamp < $1.timestamp }
+    }
+
+    func foods() async throws -> [Food] { try await personal(Self.foodKind) }
+
+    func contextNotes() async throws -> [ContextNote] { try await personal(Self.contextNoteKind) }
+
+    private func personal<Record: PersonalRecord>(_ kind: String) async throws -> [Record] {
+        let rows = try await db.query(
+            "SELECT id, payload::text FROM records WHERE account_id = \(accountId) AND kind = \(kind) AND NOT deleted",
+            logger: logger
+        )
+        var result: [Record] = []
+        for try await (id, payload) in rows.decode((String, String).self) {
+            if let record = try? JSONDecoder().decode(Record.self, from: Data(payload.utf8)), record.id.uuidString == id { result.append(record) }
+        }
+        return result.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+    }
+
+    /// How glucose went after each of `foods`, reading only the hours around the Meals with them.
+    func foodLearning(_ foods: [Food], notes: [ContextNote], settings: Settings, glooko: GlookoView, now: Date, timeZone: TimeZone) async throws -> [UUID: FoodLearning] {
+        guard !foods.isEmpty else { return [:] }
+        let rules = FoodResponseRules.default
+        let span = now.addingTimeInterval(-rules.lookback - 86400)...now
+        let meals = try await meals(in: span)
+        let wanted = Set(foods.map(\.id))
+        var spans: [ClosedRange<Date>] = []
+        for meal in meals where meal.foods?.contains(where: { wanted.contains($0.foodId) }) == true {
+            let around = meal.timestamp.addingTimeInterval(-2 * 3600)...meal.timestamp.addingTimeInterval(rules.window + 3600)
+            if let last = spans.last, last.upperBound >= around.lowerBound {
+                spans[spans.count - 1] = last.lowerBound...max(last.upperBound, around.upperBound)
+            } else {
+                spans.append(around)
+            }
+        }
+        let history = try await history(in: span, glooko: glooko, readings: spans)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return learnFoods(foods, in: FoodResponseData(history: history, meals: meals, notes: notes, settings: settings, now: now, calendar: calendar))
     }
 
     /// Live records of a kind whose payload `timestamp` (the apps' `Date` coding: seconds since 2001) is in range.
@@ -144,10 +184,11 @@ struct AccountData: Sendable {
 
     /// History as the apps hold it: Readings, Glooko and manual Doses, with the bridge's echoes so
     /// `doses(in:)` reconciles exactly as the apps do.
-    func history(in range: ClosedRange<Date>, glooko: GlookoView) async throws -> InMemoryHistoryStore {
+    /// With `spans`, only the Readings in those.
+    func history(in range: ClosedRange<Date>, glooko: GlookoView, readings spans: [ClosedRange<Date>]? = nil) async throws -> InMemoryHistoryStore {
         let history = InMemoryHistoryStore()
         let widened = range.lowerBound.addingTimeInterval(-manualDoseMatchTolerance)...range.upperBound.addingTimeInterval(manualDoseMatchTolerance)
-        history.append(readings: try await readings(in: range))
+        for span in spans ?? [range] { history.append(readings: try await readings(in: span)) }
         history.append(doses: try await glookoDoses(in: widened))
         history.append(doses: try await manualDoses(in: widened))
         history.setGlookoEchoes(glooko.echoes)

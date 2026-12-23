@@ -6,6 +6,8 @@ import SugarbarCore
 struct MacStorage {
     let settings: SettingsStore
     let meals: MealStore
+    let foods: FoodStore
+    let notes: ContextNoteStore
     let history: HistoryStore
     let gate: StoreWriteGate
 
@@ -16,7 +18,7 @@ struct MacStorage {
         )
         let history = FileHistoryStore()
         let gated = GatedStorage(defaults: defaults, historyHasData: history.earliestReadingDate() != nil)
-        return MacStorage(settings: gated.settings, meals: gated.meals, history: history, gate: gated.gate)
+        return MacStorage(settings: gated.settings, meals: gated.meals, foods: gated.foods, notes: gated.notes, history: history, gate: gated.gate)
     }
 
     /// Returns false when the user chose to quit rather than start from empty Settings and Meals.

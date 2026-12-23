@@ -18,6 +18,30 @@ struct ToolArguments: Sendable {
         throw ToolError("\(name) must be a number")
     }
 
+    func strings(_ name: String) throws -> [String]? {
+        guard let value = values[name], value != .null else { return nil }
+        guard case .array(let items) = value else { throw ToolError("\(name) must be a list of strings") }
+        return try items.map {
+            guard let text = $0.stringValue else { throw ToolError("\(name) must be a list of strings") }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    func objects(_ name: String) throws -> [ToolArguments]? {
+        guard let value = values[name], value != .null else { return nil }
+        guard case .array(let items) = value else { throw ToolError("\(name) must be a list") }
+        return try items.map {
+            guard let fields = $0.objectValue else { throw ToolError("\(name) must be a list of objects") }
+            return ToolArguments(fields)
+        }
+    }
+
+    func uuid(_ name: String) throws -> UUID? {
+        guard let text = try string(name) else { return nil }
+        guard let id = UUID(uuidString: text.trimmingCharacters(in: .whitespaces)) else { throw ToolError("\(name) is not a valid id") }
+        return id
+    }
+
     func bool(_ name: String) throws -> Bool? {
         guard let value = values[name], value != .null else { return nil }
         guard case .bool(let flag) = value else { throw ToolError("\(name) must be true or false") }

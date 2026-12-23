@@ -7,8 +7,8 @@ public func syncRetryDelay(afterFailures failures: Int) -> TimeInterval {
     min(30 * pow(2, Double(max(0, failures - 1))), 30 * 60)
 }
 
-/// Decides when the engine runs: shortly after a local change, after a successful poll at most every
-/// few minutes, on launch and foreground, and on demand. Never more than one sync at a time, and
+/// Decides when the engine runs: shortly after a local change, about every minute while the app runs so a
+/// change made on another device arrives promptly, on launch and foreground, and on demand. Never more than one sync at a time, and
 /// automatic attempts back off after failures.
 @MainActor
 @Observable
@@ -25,6 +25,7 @@ public final class SyncCoordinator {
     @ObservationIgnored private let pollInterval: TimeInterval
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var running: Task<Void, Never>?
+    @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var rerun = false
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retryAt: Date?
@@ -35,7 +36,7 @@ public final class SyncCoordinator {
         isConfigured: @escaping () -> Bool,
         now: @escaping () -> Date = Date.init,
         debounce: Duration = .seconds(3),
-        pollInterval: TimeInterval = 5 * 60
+        pollInterval: TimeInterval = 60
     ) {
         self.engine = engine
         self.isConfigured = isConfigured
@@ -81,6 +82,22 @@ public final class SyncCoordinator {
         retryAt = nil
         status = engine.status
         request(force: true)
+    }
+
+    public func resolveConflict(_ kind: SyncKind, keeping choice: SettingsChoice) {
+        engine.resolveConflict(kind, keeping: choice)
+        status = engine.status
+        request(force: true)
+    }
+
+    /// Looks again when nothing else has for a while; a suspended app does so once it runs again.
+    private func scheduleHeartbeat() {
+        heartbeat?.cancel()
+        heartbeat = Task { [weak self, pollInterval] in
+            try? await Task.sleep(for: .seconds(pollInterval))
+            guard !Task.isCancelled else { return }
+            self?.request(force: false)
+        }
     }
 
     private func schedule(after delay: Duration) {
@@ -130,6 +147,7 @@ public final class SyncCoordinator {
             serverAlerts = engine.serverAlerts
         } while rerun
         isSyncing = false
+        if failures == 0 { scheduleHeartbeat() }
     }
 }
 
