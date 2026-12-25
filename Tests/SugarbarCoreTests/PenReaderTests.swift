@@ -66,6 +66,20 @@ struct PenReaderTests {
         #expect(reading.entryCount == 200)
     }
 
+    /// Index 17 ends the first report, where the reader decides whether to go on.
+    @Test(arguments: [
+        SyntheticPen.Entry(penTime: 0, units: 0, flags: 0x0800_0001), .init(penTime: 0, units: 99), .init(penTime: 0, units: 4),
+        .init(penTime: 2_000_000, units: 4),
+    ])
+    func anEntryWithAWrongTimeDoesNotEndTheReadEarly(damaged: SyntheticPen.Entry) async throws {
+        var log = entries(60)
+        log[17] = damaged
+        let oldest = 1_000_000 - 3600 * 40
+        let reading = try await read(SyntheticPen(serial: "TEST01", clock: 1_000_000, entries: log), since: oldest)
+        #expect(reading.isComplete)
+        #expect(reading.entries.filter { $0.penTime >= oldest }.count == 39)
+    }
+
     @Test func aLogOutOfOrderIsReadToTheEnd() async throws {
         var log = entries(60)
         log.swapAt(2, 3)

@@ -180,6 +180,7 @@ public struct PenReader: Sendable {
         var expectedIndex = 0
         var isOrdered = true
         var newestAllowed = Int.max
+        var oldInARow = 0
         var next = try await link.poll()
         while true {
             guard case let .data(data) = next else { return false }
@@ -189,10 +190,11 @@ public struct PenReader: Sendable {
             guard report.segment == segment.id, report.firstIndex == expectedIndex, report.count > 0 else {
                 throw PenWireError.malformed("part of the dose log is missing")
             }
-            for entry in report.entries {
+            // The time of a rejected entry says nothing about where in the log this is.
+            for entry in report.entries where log.add(entry) {
                 if entry.penTime > newestAllowed { isOrdered = false }
                 newestAllowed = entry.penTime
-                log.add(entry)
+                if let oldest { oldInARow = entry.penTime < oldest ? oldInARow + 1 : 0 }
             }
             expectedIndex += report.count
             progress(log.entries.count)
@@ -201,8 +203,8 @@ public struct PenReader: Sendable {
                 _ = try? await link.exchange(PenData.confirm(report, invokeId: data.invokeId).bytes)
                 return segment.entryCount.map { $0 == expectedIndex } ?? report.isLast
             }
-            // Only a log that runs newest first can be left early.
-            if let oldest, isOrdered, newestAllowed < oldest { return true }
+            // Only a log that runs newest first can be left early, and not on the word of one entry: its time may be wrong.
+            if isOrdered, oldInARow >= 2 { return true }
             next = try await link.request(PenData.confirm(report, invokeId: data.invokeId).bytes)
         }
     }
@@ -213,7 +215,8 @@ private struct PenLog {
     var entries: [PenLogEntry] = []
     var rejected: [RejectedPenEntry] = []
 
-    mutating func add(_ raw: PenLogReport.RawEntry) {
+    /// Whether the entry was accepted.
+    mutating func add(_ raw: PenLogReport.RawEntry) -> Bool {
         let reason: RejectedPenEntry.Reason? = if raw.flags != PenLogReport.valid {
             .errorFlag(raw.flags)
         } else if raw.penTime > clock + 60 {
@@ -228,6 +231,7 @@ private struct PenLog {
         } else {
             entries.append(PenLogEntry(penTime: raw.penTime, units: raw.units!))
         }
+        return reason == nil
     }
 }
 
