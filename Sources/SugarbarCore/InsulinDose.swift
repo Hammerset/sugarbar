@@ -194,14 +194,21 @@ struct DoseMatches {
         var glooko = doses.filter(\.isFromGlooko)
         if !scanned.isEmpty {
             let gap = { (scan: InsulinDose, copy: InsulinDose) in glookoGap(scan.timestamp, copy.timestamp, timeZone: glookoTimeZone) }
-            penCopies = pairedDoses(scanned, glooko.filter(\.isFromPen), tolerance: scannedDoseMatchTolerance, gap: gap)
+            let fromPen = glooko.filter(\.isFromPen)
+            let covered = Set(pairedDoses(scanned, fromPen, tolerance: scannedDoseMatchTolerance, gap: gap).values)
+            // All together decide which copies are covered, so none is left to count twice. Who gets the credit is another
+            // matter: of a priming shot and a Dose of the same units, Glooko has the Dose.
+            penCopies = pairedDoses(counted, fromPen.filter { covered.contains($0.id) }, tolerance: scannedDoseMatchTolerance, gap: gap)
+            let credited = Set(penCopies.values)
+            let rest = fromPen.filter { covered.contains($0.id) && !credited.contains($0.id) }
+            penCopies.merge(pairedDoses(scanned.filter(\.isLeftOut), rest, tolerance: scannedDoseMatchTolerance, gap: gap)) { counted, _ in counted }
             let typed = glooko.filter { !$0.isFromPen }
             typedCopies = pairedDoses(counted, typed, tolerance: tolerance, gap: gap)
             // The Sync Server's copy of an entry left out since it was sent, until Glooko has dropped it.
             let taken = Set(typedCopies.values)
             let stale = pairedDoses(scanned.filter(\.isLeftOut), typed.filter { !taken.contains($0.id) }, tolerance: 60, gap: gap)
             typedCopies.merge(stale) { counted, _ in counted }
-            replaced = Set(penCopies.values).union(typedCopies.values)
+            replaced = covered.union(typedCopies.values)
             glooko.removeAll { replaced.contains($0.id) }
         }
         let others = counted + glooko

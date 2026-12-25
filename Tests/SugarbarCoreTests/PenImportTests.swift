@@ -145,13 +145,17 @@ struct PenImportTests {
     @Test(arguments: [
         ([(9.9, 10), (10, 2)], [nil, .priming]),
         ([(9.7, 10), (9.8, 2), (10, 2)], [nil, .priming, .priming]),
-        ([(9.9, 2), (10, 10)], [nil, nil]),
-        ([(9.9, 2), (10, 2)], [nil, .maybePriming]),
-        ([(9.9, 1.5), (10, 1)], [nil, .maybePriming]),
-        ([(9.9, 2.5), (10, 0.5)], [nil, .priming]),
-        ([(5, 10), (10, 2)], [nil, nil]),
-        ([(9.9, 10), (10, 2.5)], [nil, nil]),
-        ([(9.7, 4), (9.8, 2), (9.9, 8), (10, 2)], [nil, .priming, nil, .priming]),
+        ([(9.7, 1), (10, 2)], [nil, .priming]),
+        ([(9.7, 0.5), (10, 2)], [nil, .priming]),
+        ([(9.7, 2), (10, 2)], [nil, .priming]),
+        ([(9.4, 1), (9.7, 2), (10, 2)], [nil, .priming, .priming]),
+        ([(9.4, 2), (9.7, 5), (10, 5)], [nil, .followedAtOnce, .followedAtOnce]),
+        ([(9.4, 5), (9.7, 5), (10, 2)], [nil, .followedAtOnce, .priming]),
+        ([(9.9, 10), (10, 2.5)], [nil, .followedAtOnce]),
+        ([(10, 2)], [nil]),
+        ([(8, 6), (10, 2)], [nil, .priming]),
+        ([(7, 6), (10, 2)], [nil, nil]),
+        ([(9.7, 4), (9.8, 2), (9.9, 8), (10, 2)], [nil, .priming, .followedAtOnce, .priming]),
     ] as [([(Double, Double)], [PenDoseInfo.Mark?])]) func primingShotsAreRecognised(log: [(Double, Double)], marks: [PenDoseInfo.Mark?]) {
         #expect(primingMarks(reading(log).entries) == marks)
     }
@@ -189,6 +193,67 @@ struct PenImportTests {
         #expect(plan.rows[1].dose.pen?.mark == .primingButEntered)
         #expect(plan.rows[1].dose.pen?.needsCheck == true)
         #expect(counted(history) == [2, 10])
+    }
+
+    @Test(arguments: [0.0, 6, 19]) func anEntryByHandBelongsToTheLastOfTwoEqualShots(minutesLater: Double) {
+        let history = InMemoryHistoryStore()
+        history.append(doses: [manual(2, 29.7 - minutesLater)])
+        let log = reading([(29.7, 2), (30, 2)])
+        let plan = importFirst(log, into: history)
+        #expect(plan.rows.map(\.dose.pen?.mark) == [nil, .priming])
+        #expect(plan.rows.map(\.copy) == [.enteredByHand, nil])
+        #expect(counted(history) == [2])
+        #expect(importAgain(log, into: history).news.isEmpty)
+        #expect(counted(history) == [2])
+    }
+
+    @Test func twoEntriesByHandForTwoEqualShotsCountBothOnce() {
+        let history = InMemoryHistoryStore()
+        history.append(doses: [manual(2, 29), manual(2, 28)])
+        let plan = importFirst(reading([(29.7, 2), (30, 2)]), into: history)
+        #expect(plan.rows.map(\.dose.pen?.mark) == [nil, .primingButEntered])
+        #expect(counted(history) == [2, 2])
+    }
+
+    @Test func anEntryByHandForASmallDoseLeavesItsPrimingShotOut() {
+        let history = InMemoryHistoryStore()
+        history.append(doses: [manual(1, 29)])
+        importFirst(reading([(29.7, 1), (30, 2)]), into: history)
+        #expect(counted(history) == [1])
+    }
+
+    /// Glooko's copy may sit closer to the priming shot once the pen's clock has drifted.
+    @Test(arguments: [true, false]) func glookosOnlyCopyBelongsToTheLastOfTwoEqualShots(isFromPen: Bool) {
+        let history = InMemoryHistoryStore()
+        history.append(doses: [glooko(4, 200), glooko(2, 30, pen: isFromPen), glooko(3, 5)])
+        let plan = importFirst(reading([(5, 3), (29.7, 2), (30, 2), (200, 4)]), into: history)
+        #expect(plan.rows[1].copy == (isFromPen ? .penDoseInGlooko : .typedIntoGlooko))
+        #expect(plan.rows[2].copy == nil)
+        #expect(plan.rows[2].dose.pen?.mark == .priming)
+        if isFromPen { #expect(plan.rows[1].dose.pen?.mark == nil && !plan.needsReviewWithDefaultInsulin) }
+        #expect(counted(history) == [4, 2, 3])
+    }
+
+    @Test func aLargeDoseFollowedAtOnceCountsButIsAskedAbout() {
+        let history = InMemoryHistoryStore()
+        history.append(doses: [glooko(4, 200), glooko(2, 29.4), glooko(3, 5)])
+        let log = reading([(5, 3), (29.4, 2), (29.7, 5), (30, 5), (200, 4)])
+        let plan = importFirst(log, into: history)
+        #expect(plan.rows.map(\.dose.pen?.mark) == [nil, nil, .followedAtOnceNotInGlooko, .followedAtOnceNotInGlooko, nil])
+        #expect(plan.rows[2].dose.pen?.needsCheck == true)
+        #expect(plan.warnings == [.followedAtOnce(count: 2)])
+        #expect(plan.needsReviewWithDefaultInsulin)
+        #expect(counted(history) == [4, 5, 5, 2, 3])
+        // Later scans neither ask again nor forget what the first one found.
+        let again = importAgain(log, into: history)
+        #expect(again.news.isEmpty && !again.needsReview)
+    }
+
+    @Test func aMarkFromAnotherVersionDoesNotCostTheDose() throws {
+        let info = PenDoseInfo(serial: "TEST01", penTime: 5, isLeftOut: true, mark: .priming)
+        let text = String(decoding: try JSONEncoder().encode(info), as: UTF8.self).replacingOccurrences(of: "\"priming\"", with: "\"later\"")
+        let read = try JSONDecoder().decode(PenDoseInfo.self, from: Data(text.utf8))
+        #expect(read == PenDoseInfo(serial: "TEST01", penTime: 5, isLeftOut: true))
     }
 
     @Test func choicesInTheReviewAreSaved() {

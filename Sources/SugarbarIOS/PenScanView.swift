@@ -322,7 +322,7 @@ struct PenImportSections: View {
             } header: {
                 Text("Priming shots and other checks")
             } footer: {
-                Text("Switched off means not counted in Insulin on Board, the graph or Glooko. Sugarbar takes up to 2 u as priming when a larger Dose from the same pen follows within 2 minutes.")
+                Text("Switched off means not counted in Insulin on Board, the graph or Glooko. Sugarbar takes up to 2 u as priming when the same pen fires again within 2 minutes, whatever the size. Of several in a row only the last counts.")
             }
         }
         if !plain.isEmpty {
@@ -419,7 +419,8 @@ struct PenDoseRow: View {
         }
         let markNote: String? = switch dose.pen?.mark {
         case .priming: "Looks like a priming shot, not counted"
-        case .maybePriming: "Counted. Was this a priming shot?"
+        case .followedAtOnce: "Counted. Another followed within 2 min. Split Dose, or a new cartridge being flushed?"
+        case .followedAtOnceNotInGlooko: "Counted. Another followed within 2 min, and Glooko does not have this one. Split Dose, or a new cartridge being flushed?"
         case .primingButEntered: "Counted, because you entered it too. Was this a priming shot?"
         case .notInGlooko: "Counted. Glooko has the Doses around it, but not this one."
         case .user: dose.isLeftOut ? "Left out by you" : "Counted by you"

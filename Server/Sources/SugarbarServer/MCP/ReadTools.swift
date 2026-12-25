@@ -161,7 +161,7 @@ enum MCPTools {
         Insulin Doses over a time range, oldest first: bolus or basal, units, insulin and source — `pen` (scanned in Sugarbar or synced \
         via Glooko), `glooko app` (typed into Glooko) or `manual` (entered in Sugarbar or here, with its id for delete_dose and its Glooko state). \
         A manual Dose whose pen Dose has arrived (same kind and units within 20 min) is listed as superseded and not counted. \
-        Pen entries left out in the app (mostly priming shots) are listed as such and not counted either.
+        Pen entries left out in the app (mostly priming shots: up to 2 u with another shot from the same pen within 2 minutes) are listed as such and not counted either.
         """,
         properties: rangeProperties(defaultHours: 24)
     ) { tool, arguments in
@@ -188,7 +188,7 @@ enum MCPTools {
                 if dose.isLeftOut {
                     line += dose.pen?.isDecidedByUser == true ? "; left out by the user, not counted" : "; looks like a priming shot, not counted"
                 } else if dose.pen?.needsCheck == true {
-                    line += "; may be a priming shot or a double, the user has not checked it"
+                    line += "; may be a priming shot, a flushed cartridge or part of a split Dose, the user has not checked it"
                 }
             } else {
                 line += dose.isFromPen ? " — pen" : " — glooko app"

@@ -3,7 +3,7 @@ import Foundation
 import SugarbarCore
 import SugarbarUI
 
-/// A made-up pen for the Simulator, which has no NFC: launch with `-penScanDemo first` (or `known`, `default`, `other`, `priming`, `interrupted`, `drift`).
+/// A made-up pen for the Simulator, which has no NFC: launch with `-penScanDemo first` (or `known`, `default`, `other`, `priming`, `flush`, `interrupted`, `drift`).
 /// The pen answers the real reader command by command. History is kept in memory only.
 @MainActor
 enum PenScanDemo {
@@ -20,7 +20,8 @@ enum PenScanDemo {
         var log: [(minutes: Double, units: Double)] = [
             (35, 6.5), (35.2, 2), (270, 4), (270.1, 2), (560, 8), (560.2, 2), (1470, 7), (1470.2, 2), (1700, 5.5), (2010, 9), (2010.2, 2), (2900, 6), (4400, 4.5),
         ]
-        if scenario == "priming" { log = [(minutes: 4, units: 2), (minutes: 4.3, units: 2), (minutes: 12, units: 1)] + log }
+        if scenario == "flush" { log = log.flatMap { $0.minutes == 1700 ? [(minutes: 1700, units: 2), (minutes: 1700.3, units: 5), (minutes: 1700.6, units: 5)] : [$0] } }
+        if scenario == "priming" { log = [(minutes: 4, units: 1), (minutes: 4.3, units: 2), (minutes: 12, units: 2), (minutes: 20, units: 2), (minutes: 20.3, units: 5), (minutes: 20.6, units: 5)] + log }
         if scenario == "interrupted" { for index in 1...40 { log.append((minutes: 4400 + Double(index) * 300, units: Double(index % 9 + 3))) } }
         let lag = scenario == "drift" ? 900 : 0
         func reading(_ minutes: Double) -> PenReading {
@@ -28,7 +29,7 @@ enum PenScanDemo {
             let penClock = clock - Int(minutes * 60) - lag
             return PenReading(serial: "DEMO01", model: "NovoPen", penClock: penClock, readAt: ago(minutes), entries: entries, isComplete: true)
         }
-        if ["first", "interrupted", "default", "other"].contains(scenario) {
+        if ["first", "interrupted", "default", "other", "flush"].contains(scenario) {
             let pen = { (units: Double, minutes: Double) in InsulinDose(kind: scenario == "other" ? .basal : .bolus, units: units, timestamp: ago(minutes), insulinName: "Fiasp", deviceName: "NovoPen Echo Plus") }
             history.append(doses: [pen(8, 561), pen(7, 1470), pen(9, 2011), .manual(kind: .bolus, units: 6.5, timestamp: ago(28), insulinName: "Fiasp")])
         } else {
@@ -38,7 +39,7 @@ enum PenScanDemo {
         }
         let entries = log.map { SyntheticPen.Entry(penTime: clock - Int($0.minutes * 60), units: $0.units) }
         let defaults = UserDefaults(suiteName: "penScanDemo")!
-        PenInsulin.save(["default", "other"].contains(scenario) ? PenInsulin(kind: .bolus, name: "Fiasp") : nil, to: defaults)
+        PenInsulin.save(["default", "other", "flush"].contains(scenario) ? PenInsulin(kind: .bolus, name: "Fiasp") : nil, to: defaults)
         return GlucoseViewModel(
             historyStore: history, penScanner: Scanner(clock: clock, entries: entries, breaksOff: scenario == "interrupted"), penDefaults: defaults
         )

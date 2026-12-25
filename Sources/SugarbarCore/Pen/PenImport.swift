@@ -29,6 +29,8 @@ public struct PenImport: Equatable, Sendable {
         case clockStartedOver
         /// Glooko has this many of the entries as the other kind of insulin.
         case otherKindInGlooko(count: Int)
+        /// On a first scan, this many entries over the priming amount were followed by another at once.
+        case followedAtOnce(count: Int)
 
         public var message: String {
             switch self {
@@ -38,6 +40,8 @@ public struct PenImport: Equatable, Sendable {
                 "The pen's clock has started over, so these times may be wrong and Doses may already be here. Check them before importing."
             case let .otherKindInGlooko(count):
                 "Glooko has \(count) of these Doses as the other kind of insulin. Check whether this pen holds rapid-acting or long-acting insulin."
+            case let .followedAtOnce(count):
+                "\(count == 1 ? "1 Dose" : "\(count) Doses") over 2 u had another within 2 minutes. That can be a split Dose, or a new cartridge being flushed. They count unless you switch them off."
             }
         }
     }
@@ -124,18 +128,16 @@ public struct PenImport: Equatable, Sendable {
             return known.pen?.isDecidedByUser == true ? known : known.with(pen: info)
         }
 
+        let enteredPriming = Self.primingEnteredByHand(doses, others: others, glookoTimeZone: glookoTimeZone)
         for index in doses.indices where doses[index].pen?.isDecidedByUser == false {
             let dose = doses[index]
             guard var info = dose.pen else { continue }
             if info.isLeftOut {
-                let isEntered = others.contains {
-                    $0.isManual && isSameAmount($0, dose) && abs($0.timestamp.timeIntervalSince(dose.timestamp)) <= manualDoseMatchTolerance
-                }
-                guard isEntered else { continue }
+                guard enteredPriming.contains(dose.id) else { continue }
                 info.isLeftOut = false
                 info.mark = .primingButEntered
-            } else if existing[dose.id]?.pen?.mark == .notInGlooko, info.mark == nil {
-                info.mark = .notInGlooko
+            } else if let known = existing[dose.id]?.pen?.mark, known == info.mark.notInGlooko {
+                info.mark = known
             }
             doses[index] = dose.with(pen: info)
         }
@@ -145,13 +147,15 @@ public struct PenImport: Equatable, Sendable {
             let inGlooko = others.filter { $0.isFromGlooko && $0.isFromPen && $0.kind == pen.kind }.map(\.timestamp)
             for index in doses.indices where matches.penCopies[doses[index].id] == nil {
                 let time = doses[index].timestamp
-                guard var info = doses[index].pen, info.mark == nil,
+                guard var info = doses[index].pen, !info.isLeftOut, !info.isDecidedByUser, let mark = info.mark.notInGlooko,
                       inGlooko.contains(where: { $0 < time && time.timeIntervalSince($0) < 86400 }),
                       inGlooko.contains(where: { $0 > time && $0.timeIntervalSince(time) < 86400 })
                 else { continue }
-                info.mark = .notInGlooko
+                info.mark = mark
                 doses[index] = doses[index].with(pen: info)
             }
+            let followed = doses.filter { [.followedAtOnce, .followedAtOnceNotInGlooko].contains($0.pen?.mark) }.count
+            if followed > 0 { warnings.append(.followedAtOnce(count: followed)) }
         }
 
         let otherKind = others.filter { $0.isFromGlooko && $0.isFromPen && $0.kind != pen.kind }
@@ -177,6 +181,35 @@ public struct PenImport: Equatable, Sendable {
     }
 }
 
+private extension PenImport {
+    /// Entries left out as priming shots that the user entered by hand, by id. An entered Dose that already has its counted
+    /// partner is not one of them: with "2 u, 2 u" it is the second shot, and the first must stay out.
+    static func primingEnteredByHand(_ doses: [InsulinDose], others: [InsulinDose], glookoTimeZone: TimeZone?) -> Set<String> {
+        let entered = others.filter(\.isManual)
+        guard !entered.isEmpty else { return [] }
+        let partners = DoseMatches(doses + entered + others.filter { $0.isFromGlooko && $0.isFromPen }, glookoTimeZone: glookoTimeZone).manual
+        let priming = doses.filter { $0.isLeftOut && $0.pen?.isDecidedByUser == false }
+        let candidates = entered.filter { partners[$0.id] == nil }.flatMap { entry in
+            priming.compactMap { shot -> (left: String, right: String, gap: TimeInterval)? in
+                let gap = abs(entry.timestamp.timeIntervalSince(shot.timestamp))
+                return isSameAmount(entry, shot) && gap <= manualDoseMatchTolerance ? (entry.id, shot.id, gap) : nil
+            }
+        }
+        return Set(closestPairs(candidates).values)
+    }
+}
+
+private extension PenDoseInfo.Mark? {
+    /// The mark that also says Glooko lacks the Dose; nil when this one has nothing to do with that.
+    var notInGlooko: PenDoseInfo.Mark? {
+        switch self {
+        case nil: .notInGlooko
+        case .followedAtOnce: .followedAtOnceNotInGlooko
+        default: nil
+        }
+    }
+}
+
 extension PenDoseInfo {
     func decided(leftOut: Bool, now: Date) -> PenDoseInfo {
         var info = self
@@ -191,20 +224,14 @@ extension PenDoseInfo {
 let primingUnits = 2.0
 let primingGap = 120
 
-/// Which entries (newest first) look like priming shots: up to 2 units with a larger Dose from the same pen within two
-/// minutes. Small ones in a row with nothing larger after them may be a real small Dose, so they are only marked.
+/// What each entry (newest first) looks like when the same pen fired again within two minutes: up to 2 units is a priming
+/// shot, whatever the size of the next one, since real Doses can be as small. Of a run only the last counts. Anything
+/// larger counts, but is worth a look. Glooko, too, keeps only the last shot of such a pair.
 func primingMarks(_ entries: [PenLogEntry]) -> [PenDoseInfo.Mark?] {
-    var marks: [PenDoseInfo.Mark?] = []
-    // What follows the entry being looked at, without a break: the next one's time, and whether a larger Dose ends the run.
-    var next: (penTime: Int, isLarge: Bool, endsInLarge: Bool)?
-    for entry in entries {
-        let isLarge = entry.units > primingUnits
-        let follower = next.flatMap { $0.penTime - entry.penTime <= primingGap ? $0 : nil }
-        let endsInLarge = follower.map { $0.isLarge || $0.endsInLarge } ?? false
-        marks.append(isLarge || follower == nil ? nil : endsInLarge ? .priming : .maybePriming)
-        next = (entry.penTime, isLarge, !isLarge && endsInLarge)
+    entries.indices.map { index in
+        guard index > 0, entries[index - 1].penTime - entries[index].penTime <= primingGap else { return nil }
+        return entries[index].units <= primingUnits ? .priming : .followedAtOnce
     }
-    return marks
 }
 
 public extension HistoryStore {

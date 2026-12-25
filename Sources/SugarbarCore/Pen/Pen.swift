@@ -54,8 +54,10 @@ public struct PenDoseInfo: Codable, Equatable, Sendable {
     public enum Mark: String, Codable, Sendable {
         /// Looks like a priming shot.
         case priming
-        /// Small shots in a row with no larger one after them.
-        case maybePriming
+        /// Too large for a priming shot, but another followed at once: a new cartridge being flushed, or a split Dose.
+        case followedAtOnce
+        /// The same, and Glooko has the pen's Doses around it, but not this one.
+        case followedAtOnceNotInGlooko
         /// Looks like a priming shot, but was also entered by hand.
         case primingButEntered
         /// Glooko has the pen's Doses around it, but not this one.
@@ -82,6 +84,18 @@ public struct PenDoseInfo: Codable, Equatable, Sendable {
         self.isLeftOut = isLeftOut
         self.mark = mark
         self.decidedAt = decidedAt
+    }
+
+    /// A mark this version does not know must not cost the Dose.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        serial = try container.decode(String.self, forKey: .serial)
+        epoch = try container.decode(Int.self, forKey: .epoch)
+        penTime = try container.decode(Int.self, forKey: .penTime)
+        twin = try container.decode(Int.self, forKey: .twin)
+        isLeftOut = try container.decode(Bool.self, forKey: .isLeftOut)
+        mark = try container.decodeIfPresent(String.self, forKey: .mark).flatMap(Mark.init)
+        decidedAt = try container.decodeIfPresent(Date.self, forKey: .decidedAt)
     }
 
     public var isDecidedByUser: Bool { decidedAt != nil }

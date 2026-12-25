@@ -84,7 +84,7 @@ A Scanned Dose that is kept and shown but not counted anywhere, usually a **Prim
 _Avoid_: deleted, ignored.
 
 **Priming Shot**:
-Insulin fired into the air to test the needle. The Pen logs it like an injection. sugarbar takes up to 2 u as one, and leaves it out, when a larger Dose from the same Pen follows within 2 minutes; the user can switch it back on. Unclear ones are counted and pointed out.
+Insulin fired into the air to test the needle. The Pen logs it like an injection. sugarbar takes up to 2 u as one, and leaves it out, when the same Pen fires again within 2 minutes, whatever the size of the next shot, so of several in a row only the last counts; the user can switch it back on. A lone small shot is a Dose. A larger one followed that fast (a split Dose, or a new cartridge being flushed) is counted and pointed out. One the user also entered by hand counts, unless the entry belongs to the shot after it.
 
 **Meal**:
 Carbohydrates eaten at a point in time, in grams, with a short description, and fat and protein when the user enters them. Logged by hand on the phone or the Mac, or through Claude, and optionally made of saved **Foods**, which fill in its figures. Each Meal has a **Carb Absorption** speed: fast (about 1.5 h), normal (about 3 h) or slow/fatty (about 4.5 h: pasta, pizza, creamy or fatty dishes), each with its own time in Therapy Settings; normal unless the user picks another. Meals logged by an earlier app version may also carry the carb **Estimate** Claude made then, energy and an absorption class; these are kept but no longer produced. A saved Meal can be edited or deleted. A Meal is either **eaten** or a **Meal Plan**.
