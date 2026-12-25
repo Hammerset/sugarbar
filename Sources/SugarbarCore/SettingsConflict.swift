@@ -1,4 +1,3 @@
-#if canImport(CryptoKit)
 import Foundation
 
 /// A settings section changed both here and on the Sync Server, neither knowing of the other. The values
@@ -181,4 +180,3 @@ extension TherapyLearning {
         return result
     }
 }
-#endif
