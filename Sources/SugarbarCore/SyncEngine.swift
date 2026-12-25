@@ -5,15 +5,21 @@ public struct SyncStatus: Equatable, Sendable {
     public var lastSync: Date?
     public var pendingCount: Int
     public var lastError: String?
+    /// The Sync Server is too old to take pen scans: they stay on this device until it is updated.
+    public var serverLacksPens: Bool
     /// Settings changed here that the server does not have yet.
     public var pendingSettings: [SyncKind]
     /// Settings that differ from the server's and need the user to pick.
     public var conflicts: [SettingsConflict]
 
-    public init(lastSync: Date? = nil, pendingCount: Int = 0, lastError: String? = nil, pendingSettings: [SyncKind] = [], conflicts: [SettingsConflict] = []) {
+    public init(
+        lastSync: Date? = nil, pendingCount: Int = 0, lastError: String? = nil, serverLacksPens: Bool = false,
+        pendingSettings: [SyncKind] = [], conflicts: [SettingsConflict] = []
+    ) {
         self.lastSync = lastSync
         self.pendingCount = pendingCount
         self.lastError = lastError
+        self.serverLacksPens = serverLacksPens
         self.pendingSettings = pendingSettings
         self.conflicts = conflicts
     }
@@ -93,7 +99,7 @@ public final class SyncEngine {
         let state = state ?? stateStore.load()
         let conflicts = state?.settingsConflicts ?? [:]
         return SyncStatus(
-            lastSync: state?.lastSync, pendingCount: state?.pendingCount ?? 0, lastError: state?.lastError,
+            lastSync: state?.lastSync, pendingCount: state?.pendingCount ?? 0, lastError: state?.lastError, serverLacksPens: state?.serverLacksPens ?? false,
             pendingSettings: SyncKind.allCases.filter { kind in
                 kind.isSettings && conflicts[kind] == nil && state?.outbox.contains { $0.kind == kind.rawValue } == true
             },
@@ -568,7 +574,7 @@ public final class SyncEngine {
         if !fingerprints.isEmpty {
             switch kind {
             case .meal: changes.meals = Set(fingerprints.keys.compactMap { UUID(uuidString: $0) })
-            case .manualDose: changes.history = true
+            case .manualDose, .penDose, .pen: changes.history = true
             case .food, .contextNote: changes.personal = true
             default: changes.settings = true
             }
@@ -624,8 +630,8 @@ public final class SyncEngine {
     }
 
     private nonisolated static func glookoDoseMonths(_ history: HistoryStore) -> [String: [WireDose]] {
-        let live = history.allDoses().filter { !$0.isManual }.compactMap { try? WireDose($0) }
-        let deleted = history.doseDeletions().filter { !$0.isManual }.map(WireDose.init(deleted:))
+        let live = history.allDoses().filter(\.isFromGlooko).compactMap { try? WireDose($0) }
+        let deleted = history.doseDeletions().filter(\.isFromGlooko).map(WireDose.init(deleted:))
         return Dictionary(grouping: live + deleted) { MonthKey(Date(timeIntervalSince1970: TimeInterval($0.t))).description }
             .mapValues { $0.sorted { $0.id < $1.id } }
     }
@@ -739,11 +745,11 @@ public final class SyncEngine {
         let doses = wire
             .filter { !$0.isDeleted && !isOwnedHere($0) }
             .compactMap { try? $0.payload.decode(InsulinDose.self) }
-            .filter { !$0.isManual }
-        let deletedIds = Set(wire.filter(\.isDeleted).map(\.id).filter { !$0.hasPrefix(manualDoseIdPrefix) })
+            .filter(\.isFromGlooko)
+        let deletedIds = Set(wire.filter(\.isDeleted).map(\.id))
         var changed = history.append(doses: doses) > 0
         if !deletedIds.isEmpty {
-            for dose in history.allDoses() where !dose.isManual && deletedIds.contains(dose.id) {
+            for dose in history.allDoses() where dose.isFromGlooko && deletedIds.contains(dose.id) {
                 history.delete(dose: dose)
                 changed = true
             }

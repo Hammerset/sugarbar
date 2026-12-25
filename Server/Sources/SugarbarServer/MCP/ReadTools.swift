@@ -158,9 +158,11 @@ enum MCPTools {
         name: "get_doses",
         title: "Insulin doses",
         description: """
-        Insulin Doses over a time range, oldest first: bolus or basal, units, insulin and source — `pen` (synced from the pen via Glooko), \
-        `glooko app` (typed into Glooko) or `manual` (entered in Sugarbar or here, with its id for delete_dose and its Glooko state). \
-        A manual Dose whose pen Dose has arrived (same kind and units within 20 min) is listed as superseded and not counted.
+        Insulin Doses over a time range, oldest first: bolus or basal, units, insulin and source — `pen` (scanned in Sugarbar or synced \
+        via Glooko), `glooko app` (typed into Glooko) or `manual` (entered in Sugarbar or here, with its id for delete_dose and its Glooko state). \
+        A manual Dose whose pen Dose has arrived (same kind and units within 20 min) is listed as superseded and not counted. \
+        Pen entries left out in the app (mostly priming shots: up to 2 u with another shot from the same pen within 2 minutes) are listed as such and not counted either. \
+        Entries the app has asked the user about (priming or a Dose?) count until answered and are not in Glooko yet; say so when they matter.
         """,
         properties: rangeProperties(defaultHours: 24)
     ) { tool, arguments in
@@ -169,7 +171,7 @@ enum MCPTools {
         let history = try await tool.data.history(in: range, glooko: glooko)
         let counted = history.doses(in: range)
         let countedIds = Set(counted.map(\.id))
-        let all = history.allDoses().filter { range.contains($0.timestamp) && (countedIds.contains($0.id) || $0.isManual) }
+        let all = history.allDoses().filter { range.contains($0.timestamp) && (countedIds.contains($0.id) || $0.isManual || $0.isLeftOut) }
         guard !all.isEmpty else { return "No insulin Doses \(clock.rangeLabel(range))." }
         var lines = ["Insulin Doses, \(clock.rangeLabel(range)):"]
         var day = ""
@@ -182,6 +184,15 @@ enum MCPTools {
                 line += " — manual, id \(dose.id)"
                 if let state = glooko.state(of: dose) { line += ", Glooko: \(state.rawValue)" }
                 if !countedIds.contains(dose.id) { line += "; superseded by its pen Dose, not counted" }
+            } else if dose.isScanned {
+                line += " — pen, scanned in Sugarbar"
+                if dose.isLeftOut {
+                    line += dose.pen?.isDecidedByUser == true ? "; left out by the user, not counted" : "; looks like a priming shot, not counted"
+                } else if dose.pen?.awaitsAnswer == true {
+                    line += "; counted, but may be a priming shot or a flushed cartridge: the user has not answered yet, and it is not sent to Glooko until then"
+                } else if dose.pen?.needsCheck == true {
+                    line += "; counted, but may be a priming shot or missing in Glooko, the user has not checked it"
+                }
             } else {
                 line += dose.isFromPen ? " — pen" : " — glooko app"
             }

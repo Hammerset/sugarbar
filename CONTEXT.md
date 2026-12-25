@@ -61,16 +61,33 @@ A user-chosen window during which no **Alert** is posted. An alert suppressed by
 _Avoid_: mute, silence.
 
 **Dose**:
-One insulin injection with a unit amount, a timestamp (when the pen fired, not when it synced), and a kind — **Bolus** (rapid-acting, mealtime/correction) or **Basal** (long-acting, background). Comes from Glooko, or is entered by hand in sugarbar (a **Manual Dose**), never the sensor.
+One insulin injection with a unit amount, a timestamp (when the pen fired, not when it synced), and a kind — **Bolus** (rapid-acting, mealtime/correction) or **Basal** (long-acting, background). Comes from a **Pen Scan**, from Glooko, or is entered by hand in sugarbar (a **Manual Dose**), never the sensor.
 _Avoid_: injection, shot, entry.
 
 **Manual Dose**:
-A Dose the user enters in sugarbar right after injecting, so the graph and Forecast have it before the Pen is synced. Editable and deletable, unlike a Glooko Dose. A Glooko Dose of the same kind and units within 20 minutes **supersedes** it: the Manual Dose is hidden and the Pen's timestamp wins.
+A Dose the user enters in sugarbar right after injecting, so the graph and Forecast have it before the Pen is read. Editable and deletable, unlike a Glooko Dose. A Scanned Dose or Glooko Dose of the same kind and units within 20 minutes **supersedes** it: the Manual Dose is hidden and the Pen's timestamp wins.
 _Avoid_: logged dose (Glooko also has typed-in Doses), pending dose.
 
 **Pen**:
-A connected insulin pen (NovoPen 6) whose memory is synced to the Glooko app over NFC. A **Dose** from a Pen carries the pen's name; a manually typed Dose carries none.
+A connected insulin pen (NovoPen 6, NovoPen Echo Plus) whose memory is read over NFC, by the iPhone app (a **Pen Scan**) or by the Glooko app. It knows times and units, not its insulin: the user says once per Pen whether it holds Bolus or Basal, or sets a default for every new Pen. A **Dose** from a Pen carries the pen's name; a manually typed Dose carries none.
 _Avoid_: device (too generic), smart pen.
+
+**Pen Scan**:
+Holding a Pen to the iPhone so sugarbar reads its memory. New Doses count at once, also offline; Sync and the Glooko Bridge follow in the background. A scan broken off keeps what was read and says that Doses may be missing. The first scan of a Pen shows what it would import before saving, unless a default insulin is set and nothing looks wrong. A **Test Read** shows what the Pen returned and saves nothing.
+_Avoid_: pen sync (that is reading the Pen with the Glooko app).
+
+**Scanned Dose**:
+A Dose from a Pen Scan, identified by the Pen's serial, the Pen's own clock and the units, so scanning again never adds it twice. Not deletable, but it can be **left out**.
+
+**Left Out**:
+A Scanned Dose that is kept and shown but not counted anywhere, usually a **Priming Shot**. The user's choice sticks through later scans and on every device.
+_Avoid_: deleted, ignored.
+
+**Priming Shot**:
+Insulin fired into the air to test the needle. The Pen logs it like an injection. sugarbar takes up to 2 u as one, and leaves it out, when the same Pen fires again within 2 minutes, whatever the size of the next shot, so of several in a row only the last counts; the user can switch it back on. A lone small shot is a Dose. One the user also entered by hand counts, unless the entry belongs to the shot after it.
+
+**Unsure Shot**:
+A Scanned Dose that sugarbar cannot tell from priming, so it asks "Was this priming or a Dose?": over 2 u with another shot from the same Pen within 2 minutes (a split Dose, or a new cartridge being flushed), or up to 2 u with another after 2 to 10 minutes. Until answered it counts, is marked and stays out of Glooko. The answer is final for later scans and every device.
 
 **Meal**:
 Carbohydrates eaten at a point in time, in grams, with a short description, and fat and protein when the user enters them. Logged by hand on the phone or the Mac, or through Claude, and optionally made of saved **Foods**, which fill in its figures. Each Meal has a **Carb Absorption** speed: fast (about 1.5 h), normal (about 3 h) or slow/fatty (about 4.5 h: pasta, pizza, creamy or fatty dishes), each with its own time in Therapy Settings; normal unless the user picks another. Meals logged by an earlier app version may also carry the carb **Estimate** Claude made then, energy and an absorption class; these are kept but no longer produced. A saved Meal can be edited or deleted. A Meal is either **eaten** or a **Meal Plan**.
@@ -197,7 +214,7 @@ The plain-text account of the chart's selected range that **Copy for Claude** pu
 _Avoid_: export, report, dump.
 
 **Sync**:
-Keeping Meals, Manual Doses, Foods, Context Notes, Readings, Glooko Doses and the shared settings the same on every device through the **Sync Server**. Local-first: each device keeps working offline, and its edits wait in an outbox until the server confirms them. The latest edit of a record wins; a deletion is an edit. Settings are different: the Sync Server's copy is the one that counts, the device's is a copy to use offline, and a change says which version it was made from. Two changes made apart become a **Settings Conflict** or are merged, never dropped silently. Opt-in per device; without it a device's settings are its own, and the app says so.
+Keeping Meals, Manual Doses, Pens, Scanned Doses, Foods, Context Notes, Readings, Glooko Doses and the shared settings the same on every device through the **Sync Server**. Local-first: each device keeps working offline, and its edits wait in an outbox until the server confirms them. The latest edit of a record wins; a deletion is an edit. Settings are different: the Sync Server's copy is the one that counts, the device's is a copy to use offline, and a change says which version it was made from. Two changes made apart become a **Settings Conflict** or are merged, never dropped silently. Opt-in per device; without it a device's settings are its own, and the app says so.
 _Avoid_: backup, cloud, import (that is **Backfill**).
 
 **Settings Conflict**:
@@ -209,7 +226,7 @@ The small server the user hosts (with Postgres behind it) that every device sync
 _Avoid_: backend, cloud, API (too generic).
 
 **Glooko Bridge**:
-The part of the **Sync Server** that sends eaten Meals and **Manual Doses** to Glooko with the user's Glooko login, removes a Manual Dose there once its **Pen** Dose arrives, and turns carbs logged in the Glooko app into Meals. Switched on from the apps ("Send to Glooko"); the apps never write to Glooko themselves.
+The part of the **Sync Server** that sends eaten Meals, **Manual Doses** and **Scanned Doses** (as manual entries) to Glooko with the user's Glooko login, removes its own entry there once Glooko has the Dose from the **Pen**, and turns carbs logged in the Glooko app into Meals. Switched on from the apps ("Send to Glooko"); the apps never write to Glooko themselves.
 _Avoid_: Glooko sync (that is reading Doses from Glooko), export.
 
 **Echo**:
@@ -224,14 +241,15 @@ _Avoid_: initial import, onboarding.
 - A **Primary** shares to one or more **Followers**; sugarbar authenticates as a **Follower**.
 - A **Reading** has exactly one **Trend** and one status (**In-Range** / **Low** / **High**) derived from the **Reference Range**. A backfilled Reading's Trend is always not-determined: Glooko does not carry one.
 - **History** holds each **Reading** once: the same sensor Reading arriving from LibreLinkUp and from **Backfill** (timestamps within 30 s) is kept as the first copy seen. A Glooko **Dose** is identified by its kind, its timestamp and its place among Glooko Doses sharing both (ordered by units, so two pen Doses at the same second both stay); a later copy (e.g. units edited in Glooko) replaces the earlier one. Glooko gives no record id, so a Dose deleted in Glooko stays in History. A **Manual Dose** has its own identity, so two entered in the same minute both stay, and an edit replaces it in place.
-- A Glooko **Dose** supersedes at most one **Manual Dose** and vice versa, the closest in time first. If the units differ, both are kept. An **Echo** is dropped before that. Everything that reads Doses (graph, totals, Forecast) sees them after superseding.
+- A **Scanned Dose** stands in for at most one Glooko Pen Dose of the same kind and units within 10 minutes, whichever arrived first, and for at most one typed into Glooko within 20 minutes. The Scanned Dose wins, so a **Left Out** one also hides Glooko's Pen copy.
+- A Glooko or Scanned **Dose** supersedes at most one **Manual Dose** and vice versa, the closest in time first. If the units differ, both are kept. An **Echo** is dropped before that. Everything that reads Doses (graph, totals, Forecast) sees them after superseding.
 - A **Reading**'s **Staleness** is independent of its value — a fresh-looking number can still be stale.
 - A **Sensor State** can exist with no current **Reading** (e.g. warm-up).
 - An **Alert** belongs to a family (low, high, heading low, heading high, falling fast). Each family debounces on its own: one alert on entering, one more on escalation, then one per repeat interval; leaving the family resets it.
 - One device posts each **Alert** once. An iPhone registered for **Server Alerts** posts none of its own while the server's status says its last push to that iPhone got through and is less than 20 minutes old; otherwise (server down, its LibreLinkUp login failing, pushes rejected, the token dropped) the iPhone alerts on its own again. Before deciding it asks the server for that status when its copy is more than 5 minutes old, since a background poll does not sync. The Mac never registers for push and always alerts on its own.
 - A **Live Activity** shows the same **Forecast**, **Insulin on Board** and **Carbs on Board** as the app, computed by the same core code on the phone and on the server, and withholds them whenever the app does. One the user swiped away stays away until the app is opened. It is independent of **Server Alerts**: a failure in one does not hold back the other.
 - A **Dose** is independent of any **Reading**; the graph overlays Doses on Readings by time only.
-- Doses are only as fresh as the last **Pen** sync — there is no Staleness notion for them.
+- Doses are only as fresh as the last **Pen Scan** or the last time the Glooko app read the Pen — there is no Staleness notion for them.
 - A **Meal** is independent of any **Reading** or **Dose**; the graph overlays all three by time only.
 - A **Meal** may name the **Foods** it is made of. How glucose went after them before informs the user and Claude; it changes no number by itself.
 - A **Meal Plan** becomes at most one eaten **Meal** (same id). Logging a Dose from a plan records the units on the plan; the rest of a split dose shows as a reminder until logged.
@@ -239,7 +257,7 @@ _Avoid_: initial import, onboarding.
 - A **Suggested Dose** needs complete **Therapy Settings**, a fresh in-range **Reading** above the low threshold, and the current **Insulin on Board**.
 - A **Forecast** needs complete **Therapy Settings** and a fresh **Reading**; there is none from a Stale Reading, a LO/HI Reading, or during a **Sensor State**.
 - A **Claude Review** never changes the default **Forecast**, **Alerts**, the widget, the **Suggested Dose**, Meals or **Therapy Settings**. Each device logs both curves to compare them with what glucose did; that log is not synced.
-- A **Forecast** counts only **Bolus** Doses; **Basal** is assumed to cover background needs. A Pen Dose not yet synced to Glooko is missing from it unless it was entered as a **Manual Dose**, so a Forecast right after an unsynced, unentered Bolus reads too high.
+- A **Forecast** counts only **Bolus** Doses; **Basal** is assumed to cover background needs. A Dose still only in the Pen is missing from it unless it was entered as a **Manual Dose**, so a Forecast right after an unscanned, unentered Bolus reads too high.
 - Only eaten Meals with user-confirmed carbs count toward a **Meal Episode**.
 - A carb ratio is only learned given a sensitivity (the learned one when it has enough evidence, else the working one): one Meal Episode cannot separate the two.
 - A **Suggestion** changes **Therapy Settings** only when the user accepts it; every accepted or typed change goes in the **Change Log**.

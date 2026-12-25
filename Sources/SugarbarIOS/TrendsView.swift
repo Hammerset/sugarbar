@@ -10,6 +10,7 @@ struct TrendsView: View {
     @State private var showMealLog = false
     @State private var mealLogMode: MealEntryMode = .log
     @State private var showDoseLog = false
+    @State private var showPenScan = false
     @State private var showSettings = false
     @State private var sharedSnapshot: SharedSnapshot?
     @State private var copiedNote: String?
@@ -44,7 +45,7 @@ struct TrendsView: View {
                         .font(.footnote)
                     ClaudeReviewSection(model: model)
                         .font(.footnote)
-                    QuickActionBar([
+                    QuickActionBar((model.penScanner.isAvailable ? [.scanPen { showPenScan = true }] : []) + [
                         .logDose { showDoseLog = true },
                         .logMeal { openMealLog(.log) },
                         .planMeal { openMealLog(.plan) },
@@ -101,6 +102,9 @@ struct TrendsView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsScreen(model: model)
             }
+            .sheet(isPresented: $showPenScan) {
+                PenScanView(model: model)
+            }
             .sheet(isPresented: $showDoseLog) {
                 DoseLogView(model: model)
             }
@@ -111,6 +115,23 @@ struct TrendsView: View {
                 ActivitySheet(text: snapshot.text)
                     .presentationDetents([.medium, .large])
             }
+            .onChange(of: PenScanRequest.shared.requestedAt, initial: true) { _, requested in
+                guard requested != nil, PenScanRequest.shared.take(), !showPenScan else { return }
+                openPenScan()
+            }
+        }
+    }
+
+    /// From a shortcut: whatever sheet is up gives way first.
+    private func openPenScan() {
+        let isCovered = showDoseLog || showSettings || showMealLog || sharedSnapshot != nil
+        showDoseLog = false
+        showSettings = false
+        showMealLog = false
+        sharedSnapshot = nil
+        Task { @MainActor in
+            if isCovered { try? await Task.sleep(for: .seconds(0.7)) }
+            showPenScan = true
         }
     }
 

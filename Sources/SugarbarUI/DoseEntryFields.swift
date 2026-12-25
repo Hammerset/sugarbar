@@ -78,7 +78,7 @@ public struct DoseEntryFields: View {
         }
     }
 
-    public static let note = "Shown until the pen dose arrives from Glooko: a Glooko dose of the same kind and units within 20 minutes replaces it."
+    public static let note = "Shown until the pen dose arrives, from a pen scan or from Glooko: one of the same kind and units within 20 minutes replaces it."
 }
 
 public func manualDoseSummary(_ dose: InsulinDose) -> String {

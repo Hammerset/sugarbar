@@ -9,7 +9,7 @@ struct MCPServer {
     Sugarbar holds one adult's type 1 diabetes data (pen therapy: rapid-acting bolus, long-acting basal): CGM glucose in mmol/L, \
     insulin Doses in units, Meals in grams of carbs. Start with `summary` for anything about dosing. Times are local to the \
     user's time zone unless a tool says otherwise; inputs take ISO 8601 (with or without an offset) or a date. \
-    Pen Doses appear only after the pen syncs to Glooko; a manual Dose stands in until then and is dropped once its pen Dose arrives. \
+    Pen Doses appear only after the pen is scanned in Sugarbar or synced to Glooko; a manual Dose stands in until then and is dropped once its pen Dose arrives. \
     Writing tools change the user's real records on every device and in Glooko: only log what the user asked to log. \
     Therapy settings and calibration proposals are read-only here: `propose_therapy_settings` only proposes a carb ratio or \
     insulin sensitivity, and the user approves or rejects it in the app. \

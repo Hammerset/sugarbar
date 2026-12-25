@@ -40,7 +40,7 @@ extension SyncKind {
         case .alerts: "Alerts"
         case .therapyLearning: "Therapy Changes"
         case .therapyProposal: "Therapy Proposal"
-        case .meal, .manualDose, .food, .contextNote: rawValue
+        case .meal, .manualDose, .penDose, .pen, .food, .contextNote: rawValue
         }
     }
 }
@@ -103,7 +103,7 @@ extension Settings {
                 updated.alerts = alerts
             case .therapyLearning: updated.therapyLearning = try payload.decode(TherapyLearning.self)
             case .therapyProposal: updated.therapyProposal = try payload.decode(TherapyProposalRecord.self).proposal
-            case .meal, .manualDose, .food, .contextNote: return nil
+            case .meal, .manualDose, .penDose, .pen, .food, .contextNote: return nil
             }
         } catch {
             return nil
@@ -137,7 +137,7 @@ func mergeSettings(_ kind: SyncKind, base: JSONValue?, local: JSONValue, remote:
               mine.id == theirs.id, theirs.status == .pending
         else { return .use(remote) }
         return .use(local)
-    case .meal, .manualDose, .food, .contextNote: return .use(remote)
+    case .meal, .manualDose, .penDose, .pen, .food, .contextNote: return .use(remote)
     }
 }
 

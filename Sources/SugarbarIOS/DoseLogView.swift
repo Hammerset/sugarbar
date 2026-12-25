@@ -67,7 +67,7 @@ struct DoseLogView: View {
                     }
                 }
             } header: {
-                Text("Entered, not yet from Glooko")
+                Text("Entered, pen not yet read")
             } footer: {
                 Text(DoseEntryFields.note)
             }

@@ -23,6 +23,8 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
     var checksBase = true
     /// Every request throws as if offline.
     var isOffline = false
+    /// Kinds this server predates: it does not name them, and refuses a whole request that holds one.
+    var unknownKinds: Set<String> = []
     /// The next n requests are processed, then the response is lost.
     var lostResponses = 0
     /// The n-th readings upload from now fails before reaching the server.
@@ -103,7 +105,10 @@ final class FakeSyncServer: HTTPTransport, @unchecked Sendable {
             if isFromBeforeFoods, let unknown = request.changes.first(where: { !Self.kindsBeforeFoods.contains($0.kind) }) {
                 return HTTPResponse(status: 400, body: Data(#"{"error":"unknown kind \#(unknown.kind)"}"#.utf8))
             }
-            let kinds = isFromBeforeFoods ? nil : SyncKind.allCases.map(\.rawValue)
+            if let unknown = request.changes.first(where: { unknownKinds.contains($0.kind) }) {
+                return HTTPResponse(status: 400, body: Data(#"{"error":"unknown kind \#(unknown.kind)"}"#.utf8))
+            }
+            let kinds = isFromBeforeFoods ? nil : SyncKind.allCases.map(\.rawValue).filter { !unknownKinds.contains($0) }
             let cursorIsAhead = request.cursor > seq
             var refused: [SyncChange] = []
             for change in request.changes {

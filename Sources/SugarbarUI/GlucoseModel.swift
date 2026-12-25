@@ -218,7 +218,55 @@ open class GlucoseModel {
     public var doseCoverage: DoseCoverage {
         _ = historyRevision
         let now = Date()
-        return SugarbarCore.doseCoverage(historyStore.doses(in: now.addingTimeInterval(-7 * 86400)...now), now: now)
+        return SugarbarCore.doseCoverage(historyStore.doses(in: now.addingTimeInterval(-7 * 86400)...now), pens: historyStore.pens(), now: now)
+    }
+
+    // MARK: Pens
+
+    /// The pens sugarbar scans itself.
+    public var pens: [Pen] {
+        _ = historyRevision
+        return historyStore.pens()
+    }
+
+    /// Everything scanned from a pen, newest first, with what is left out.
+    public func scannedDoses(serial: String, since: Date) -> [InsulinDose] {
+        _ = historyRevision
+        return historyStore.scannedDoses(serial: serial, since: since)
+    }
+
+    /// Everything read from any pen, for the questions about it.
+    public var allScannedDoses: [InsulinDose] {
+        _ = historyRevision
+        return historyStore.allDoses().filter(\.isScanned)
+    }
+
+    /// What a scan would change. Nothing is saved until `importPen`.
+    public func penImport(of reading: PenReading, pen: Pen, isFirstScan: Bool) -> PenImport {
+        historyStore.penImport(of: reading, pen: pen, isFirstScan: isFirstScan)
+    }
+
+    /// Local first: the Doses are in the graph and the Forecast at once, and Sync sends them on in the background.
+    public func importPen(_ penImport: PenImport) {
+        historyStore.commit(penImport)
+        scannedDosesChanged()
+    }
+
+    public func setLeftOut(_ isLeftOut: Bool, scannedDoseId id: String) {
+        historyStore.setLeftOut(isLeftOut, scannedDoseId: id)
+        scannedDosesChanged()
+    }
+
+    public func updatePen(_ pen: Pen, name: String, kind: InsulinKind, insulinName: String?, includingDoses: Bool) {
+        historyStore.update(pen: pen, name: name, kind: kind, insulinName: insulinName, includingDoses: includingDoses)
+        scannedDosesChanged()
+    }
+
+    private func scannedDosesChanged() {
+        now = Date()
+        historyRevision += 1
+        refreshForecast()
+        sync.localChangeHappened()
     }
 
     public func doseSuggestion(carbs: Double) -> DoseSuggestion {

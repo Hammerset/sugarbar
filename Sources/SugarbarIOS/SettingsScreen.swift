@@ -46,6 +46,12 @@ struct SettingsScreen: View {
                         Label("Dose Settings", systemImage: "syringe")
                     }
                     NavigationLink {
+                        PensView(model: model)
+                    } label: {
+                        Label("Pens", systemImage: "wave.3.right.circle")
+                            .badge(penQuestions(in: model.allScannedDoses).count)
+                    }
+                    NavigationLink {
                         FoodsView(model: model)
                     } label: {
                         Label("Foods", systemImage: "fork.knife")

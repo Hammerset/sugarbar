@@ -33,6 +33,11 @@ struct SyncLocalRecords {
             return Dictionary(meals.load().compactMap { meal in record(meal, timestamp: meal.timestamp).map { (meal.id.uuidString, $0) } }) { $1 }
         case .manualDose:
             return Dictionary(history.allDoses().filter(\.isManual).compactMap { dose in record(dose, timestamp: dose.timestamp).map { (dose.id, $0) } }) { $1 }
+        case .penDose:
+            // No own time: two phones that scanned the same pen would give their copies the same stamp, and neither would take the other's.
+            return Dictionary(history.allDoses().filter(\.isScanned).compactMap { dose in record(dose, timestamp: nil).map { (dose.id, $0) } }) { $1 }
+        case .pen:
+            return Dictionary(history.pens().compactMap { pen in record(pen, timestamp: nil).map { (pen.serial, $0) } }) { $1 }
         case .food: return personalRecords(foods)
         case .contextNote: return personalRecords(notes)
         default:
@@ -46,7 +51,9 @@ struct SyncLocalRecords {
     func apply(_ remote: [RemoteRecord], of kind: SyncKind) -> [String: String?] {
         switch kind {
         case .meal: applyMeals(remote)
-        case .manualDose: applyManualDoses(remote)
+        case .manualDose: applyDoses(remote, isKind: \.isManual) { _, remote in remote }
+        case .penDose: applyDoses(remote, isKind: \.isScanned, merge: mergedPenDose)
+        case .pen: applyPens(remote)
         case .food: applyPersonal(remote, to: foods)
         case .contextNote: applyPersonal(remote, to: notes)
         default: applySettings(remote, of: kind)
@@ -62,6 +69,7 @@ struct SyncLocalRecords {
         switch kind {
         case .meal: Set(meals.deletedIds().map(\.uuidString))
         case .manualDose: Set(history.doseDeletions().filter(\.isManual).map(\.id))
+        case .penDose: Set(history.doseDeletions().filter(\.isScanned).map(\.id))
         case .food: Set(foods.deletedIds().map(\.uuidString))
         case .contextNote: Set(notes.deletedIds().map(\.uuidString))
         default: []
@@ -86,7 +94,7 @@ struct SyncLocalRecords {
         case .alerts: settings.hasStored(.alerts)
         case .therapyLearning: settings.hasStored(.therapyLearning)
         case .therapyProposal: settings.hasStored(.therapyProposal)
-        case .meal, .manualDose, .food, .contextNote: true
+        case .meal, .manualDose, .penDose, .pen, .food, .contextNote: true
         }
     }
 
@@ -103,7 +111,7 @@ struct SyncLocalRecords {
         case .alerts: record(settings.alerts, timestamp: nil)
         case .therapyLearning: record(settings.therapyLearning, timestamp: nil)
         case .therapyProposal: record(TherapyProposalRecord(proposal: settings.therapyProposal), timestamp: nil)
-        case .meal, .manualDose, .food, .contextNote: nil
+        case .meal, .manualDose, .penDose, .pen, .food, .contextNote: nil
         }
     }
 
@@ -158,20 +166,33 @@ struct SyncLocalRecords {
         return Dictionary(touched.map { id, remoteId in (remoteId, stored[id].flatMap { self.record($0, timestamp: nil)?.fingerprint }) }) { $1 }
     }
 
-    private func applyManualDoses(_ remote: [RemoteRecord]) -> [String: String?] {
-        var local = Dictionary(history.allDoses().filter(\.isManual).map { ($0.id, $0) }) { $1 }
+    /// The fingerprint is that of the remote copy even when a merge kept something of this device's,
+    /// so the next scan finds the difference and sends the merged copy back.
+    private func applyDoses(_ remote: [RemoteRecord], isKind: (InsulinDose) -> Bool, merge: (InsulinDose, InsulinDose) -> InsulinDose) -> [String: String?] {
+        var local = Dictionary(history.allDoses().filter(isKind).map { ($0.id, $0) }) { $1 }
         var result: [String: String?] = [:]
         for record in remote {
             if let payload = record.payload {
-                guard let dose = try? payload.decode(InsulinDose.self), dose.isManual, dose.id == record.id else { continue }
-                if let old = local[record.id] { history.replace(old, with: dose) } else { history.append(doses: [dose]) }
-                local[record.id] = dose
+                guard let dose = try? payload.decode(InsulinDose.self), isKind(dose), dose.id == record.id else { continue }
+                let kept = local[record.id].map { merge($0, dose) } ?? dose
+                if let old = local[record.id] { history.replace(old, with: kept) } else { history.append(doses: [kept]) }
+                local[record.id] = kept
                 result[record.id] = self.record(dose, timestamp: nil)?.fingerprint
             } else {
                 if let old = local[record.id] { history.delete(dose: old) }
                 local[record.id] = nil
                 result[record.id] = .some(nil)
             }
+        }
+        return result
+    }
+
+    private func applyPens(_ remote: [RemoteRecord]) -> [String: String?] {
+        var result: [String: String?] = [:]
+        for record in remote {
+            guard let pen = try? record.payload?.decode(Pen.self), pen.serial == record.id else { continue }
+            history.save(pen: history.pen(serial: pen.serial)?.merged(with: pen) ?? pen)
+            result[record.id] = self.record(pen, timestamp: nil)?.fingerprint
         }
         return result
     }

@@ -235,6 +235,7 @@ public struct QuickAction: Identifiable {
     }
 
     public static func logDose(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Log Dose", systemImage: "syringe", action: action) }
+    public static func scanPen(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Scan Pen", systemImage: "wave.3.right.circle", action: action) }
     public static func logMeal(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Log Meal", systemImage: "fork.knife", action: action) }
     public static func planMeal(_ action: @escaping () -> Void) -> QuickAction { QuickAction("Plan Meal", systemImage: "list.bullet.clipboard", action: action) }
 }

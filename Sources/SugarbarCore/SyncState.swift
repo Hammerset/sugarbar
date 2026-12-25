@@ -12,12 +12,14 @@ public enum SyncKind: String, CaseIterable, Codable, Sendable {
     case therapyProposal
     case food
     case contextNote
+    case penDose
+    case pen
 
-    public var isSettings: Bool { ![.meal, .manualDose, .food, .contextNote].contains(self) }
+    public var isSettings: Bool { ![.meal, .manualDose, .food, .contextNote, .penDose, .pen].contains(self) }
 
     /// A Sync Server from before these kinds refuses a whole request that carries one, so they wait
     /// in the outbox until the server says it stores them.
-    var needsServerSupport: Bool { [.food, .contextNote].contains(self) }
+    var needsServerSupport: Bool { [.food, .contextNote, .penDose, .pen].contains(self) }
 
     static let settingsRecordId = "default"
 }
@@ -99,6 +101,11 @@ public struct SyncState: Codable, Equatable, Sendable {
             guard kind.needsServerSupport else { return true }
             return serverKinds?.contains(change.kind) == true
         }
+    }
+
+    /// Pen scans are waiting for a newer Sync Server.
+    var serverLacksPens: Bool {
+        lastSync != nil && outbox.contains { [SyncKind.penDose.rawValue, SyncKind.pen.rawValue].contains($0.kind) && serverKinds?.contains($0.kind) != true }
     }
 }
 

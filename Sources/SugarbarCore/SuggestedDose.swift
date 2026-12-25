@@ -215,31 +215,39 @@ public func suggestDose(_ input: DoseSuggestionInput) -> DoseSuggestion {
     ))
 }
 
-/// How much of History's Doses the app can vouch for: pen Doses reach it only after an NFC sync to Glooko.
+/// How much of History's Doses the app can vouch for: pen Doses reach it only when the pen is scanned, by sugarbar or by Glooko.
 public struct DoseCoverage: Equatable, Sendable {
     public let newestPenDose: Date?
-    /// The newest pen Dose is over 6 hours old (or there is none) and no Dose was entered in sugarbar since,
+    /// When sugarbar last read a bolus pen whole.
+    public let lastScan: Date?
+    /// The newest pen Dose and the last scan are over 6 hours old (or there are none) and no Dose was entered in sugarbar since,
     /// so a recent injection may be missing from Insulin on Board.
     public let mayBeMissingDoses: Bool
 
-    public init(newestPenDose: Date?, mayBeMissingDoses: Bool) {
+    public init(newestPenDose: Date?, lastScan: Date? = nil, mayBeMissingDoses: Bool) {
         self.newestPenDose = newestPenDose
+        self.lastScan = lastScan
         self.mayBeMissingDoses = mayBeMissingDoses
     }
 
-    public static let note = "Insulin on Board counts only Doses in sugarbar. Log any recent Dose that is not here yet."
+    public static let note = "Insulin on Board counts only Doses in sugarbar. Scan your pen or log any recent Dose that is not here yet."
 }
 
 public let penSyncGapThreshold: TimeInterval = 6 * 3600
 
-public func doseCoverage(_ doses: [InsulinDose], now: Date) -> DoseCoverage {
+public func doseCoverage(_ doses: [InsulinDose], pens: [Pen] = [], now: Date) -> DoseCoverage {
     let known = doses.filter { $0.timestamp <= now }
-    let newestPen = known.filter { !$0.isManual && $0.isFromPen }.map(\.timestamp).max()
-    if let newestPen, now.timeIntervalSince(newestPen) <= penSyncGapThreshold {
-        return DoseCoverage(newestPenDose: newestPen, mayBeMissingDoses: false)
+    let newestPen = known.filter(\.isFromPen).map(\.timestamp).max()
+    let bolusPens = pens.filter { $0.kind == .bolus }
+    let lastScan = bolusPens.compactMap(\.lastCompleteReadAt).filter { $0 <= now }.max()
+    let newest = [newestPen, lastScan].compactMap { $0 }.max()
+    // A scan that broke off found Doses that may not be all of them.
+    let brokeOff = bolusPens.contains { $0.lastReadWasIncomplete && $0.lastReadAt > (lastScan ?? .distantPast) }
+    if let newest, now.timeIntervalSince(newest) <= penSyncGapThreshold, !brokeOff {
+        return DoseCoverage(newestPenDose: newestPen, lastScan: lastScan, mayBeMissingDoses: false)
     }
-    let enteredSince = known.contains { $0.isManual && $0.timestamp > (newestPen ?? .distantPast) }
-    return DoseCoverage(newestPenDose: newestPen, mayBeMissingDoses: !enteredSince)
+    let enteredSince = known.contains { $0.isManual && $0.timestamp > (newest ?? .distantPast) }
+    return DoseCoverage(newestPenDose: newestPen, lastScan: lastScan, mayBeMissingDoses: brokeOff || !enteredSince)
 }
 
 /// The tolerance keeps a value like 5.9999999 from losing a whole step to floating-point error.

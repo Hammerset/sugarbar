@@ -68,6 +68,11 @@ public struct SyncSettingsRows: View {
             if let error = coordinator.status.lastError {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
+            if coordinator.status.serverLacksPens {
+                Text("The Sync Server is too old for pen scans. They count on this device, and are sent once the server is updated.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             SettingsHomeLine(coordinator: coordinator)
             GlookoBridgeRows(coordinator: coordinator)
         }

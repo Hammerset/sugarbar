@@ -30,6 +30,8 @@ private final class InterleavedHistoryStore: HistoryStore, @unchecked Sendable {
     func doseDeletions() -> [DoseDeletion] { base.doseDeletions() }
     func earliestReadingDate() -> Date? { base.earliestReadingDate() }
     func glookoEchoes() -> Set<GlookoEcho> { base.glookoEchoes() }
+    func pens() -> [Pen] { base.pens() }
+    func save(pen: Pen) { base.save(pen: pen) }
     func setGlookoEchoes(_ echoes: Set<GlookoEcho>) { base.setGlookoEchoes(echoes) }
     func glookoZones() -> GlookoZones { base.glookoZones() }
     func updateGlookoZones(_ change: (inout GlookoZones) -> Void) -> GlookoZones { base.updateGlookoZones(change) }
