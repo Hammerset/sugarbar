@@ -149,13 +149,18 @@ struct PenImportTests {
         ([(9.7, 0.5), (10, 2)], [nil, .priming]),
         ([(9.7, 2), (10, 2)], [nil, .priming]),
         ([(9.4, 1), (9.7, 2), (10, 2)], [nil, .priming, .priming]),
-        ([(9.4, 2), (9.7, 5), (10, 5)], [nil, .followedAtOnce, .followedAtOnce]),
-        ([(9.4, 5), (9.7, 5), (10, 2)], [nil, .followedAtOnce, .priming]),
-        ([(9.9, 10), (10, 2.5)], [nil, .followedAtOnce]),
+        ([(9.4, 2), (9.7, 5), (10, 5)], [nil, .unsure, .unsure]),
+        ([(9.4, 5), (9.7, 5), (10, 2)], [nil, .unsure, .priming]),
+        ([(9.9, 10), (10, 2.5)], [nil, .unsure]),
         ([(10, 2)], [nil]),
         ([(8, 6), (10, 2)], [nil, .priming]),
-        ([(7, 6), (10, 2)], [nil, nil]),
-        ([(9.7, 4), (9.8, 2), (9.9, 8), (10, 2)], [nil, .priming, .followedAtOnce, .priming]),
+        ([(7, 6), (10, 2)], [nil, .unsure]),
+        ([(7, 1), (10, 2)], [nil, .unsure]),
+        ([(5, 2), (8, 2), (8.3, 5)], [nil, .unsure, .unsure]),
+        ([(0, 6), (10, 2)], [nil, .unsure]),
+        ([(0, 6), (10.1, 2)], [nil, nil]),
+        ([(7, 6), (10, 2.5)], [nil, nil]),
+        ([(9.7, 4), (9.8, 2), (9.9, 8), (10, 2)], [nil, .priming, .unsure, .priming]),
     ] as [([(Double, Double)], [PenDoseInfo.Mark?])]) func primingShotsAreRecognised(log: [(Double, Double)], marks: [PenDoseInfo.Mark?]) {
         #expect(primingMarks(reading(log).entries) == marks)
     }
@@ -234,19 +239,47 @@ struct PenImportTests {
         #expect(counted(history) == [4, 2, 3])
     }
 
-    @Test func aLargeDoseFollowedAtOnceCountsButIsAskedAbout() {
+    @Test func anUnsureShotCountsAndIsAskedAboutWithoutHoldingTheImportBack() throws {
         let history = InMemoryHistoryStore()
         history.append(doses: [glooko(4, 200), glooko(2, 29.4), glooko(3, 5)])
         let log = reading([(5, 3), (29.4, 2), (29.7, 5), (30, 5), (200, 4)])
         let plan = importFirst(log, into: history)
-        #expect(plan.rows.map(\.dose.pen?.mark) == [nil, nil, .followedAtOnceNotInGlooko, .followedAtOnceNotInGlooko, nil])
-        #expect(plan.rows[2].dose.pen?.needsCheck == true)
-        #expect(plan.warnings == [.followedAtOnce(count: 2)])
-        #expect(plan.needsReviewWithDefaultInsulin)
+        #expect(plan.rows.map(\.dose.pen?.mark) == [nil, nil, .unsureNotInGlooko, .unsureNotInGlooko, nil])
+        #expect(!plan.needsReviewWithDefaultInsulin)
         #expect(counted(history) == [4, 5, 5, 2, 3])
-        // Later scans neither ask again nor forget what the first one found.
-        let again = importAgain(log, into: history)
-        #expect(again.news.isEmpty && !again.needsReview)
+        let questions = penQuestions(in: history.allDoses())
+        #expect(questions.map(\.nextUnits) == [2, 5] && questions.map(\.nextAfter) == [18, 18])
+        #expect(questions.filter { !$0.isMissingInGlooko }.isEmpty)
+        // Asked again until answered, but nothing changes by itself.
+        #expect(importAgain(log, into: history).news.isEmpty)
+        #expect(penQuestions(in: history.allDoses()).count == 2)
+
+        history.setLeftOut(false, scannedDoseId: questions[0].id)
+        history.setLeftOut(true, scannedDoseId: questions[1].id)
+        #expect(importAgain(log, into: history).news.isEmpty)
+        #expect(penQuestions(in: history.allDoses()).isEmpty)
+        #expect(penQuestions(in: history.allDoses(), asked: Set(questions.map(\.id))).map(\.id) == questions.map(\.id))
+        #expect(counted(history) == [4, 5, 2, 3])
+    }
+
+    @Test func aLaterScanAsksAboutAShotTheNextOneFollowedMinutesAfter() {
+        let history = InMemoryHistoryStore()
+        importFirst(reading([(0.2, 2)]), into: history)
+        #expect(penQuestions(in: history.allDoses()).isEmpty)
+        let plan = importAgain(reading([(0.5, 6), (9.2, 2)], at: now.addingTimeInterval(540), clock: clock + 540), into: history)
+        #expect(!plan.needsReview && plan.news.count == 2)
+        #expect(penQuestions(in: history.allDoses()).map(\.dose.units) == [2])
+        // Reaches back far enough to see the pair again.
+        #expect(penTimeNeeded(clock: clock + 600, pen: history.pen(serial: "TEST01")) <= clock - unsureGap)
+    }
+
+    @Test func anAnswerSurvivesAnUnansweredCopyFromAnotherPhone() throws {
+        let history = InMemoryHistoryStore()
+        importFirst(reading([(29.7, 5), (30, 5)]), into: history)
+        let open = try #require(penQuestions(in: history.allDoses()).first?.dose)
+        let answered = try #require(history.setLeftOut(true, scannedDoseId: open.id))
+        #expect(mergedPenDose(local: answered, remote: open) == answered)
+        #expect(mergedPenDose(local: open, remote: answered) == answered)
     }
 
     @Test func aMarkFromAnotherVersionDoesNotCostTheDose() throws {

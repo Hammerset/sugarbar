@@ -315,7 +315,7 @@ public struct GlucoseHistoryChart: View {
                     Text(reading.timestamp, format: pointTimeFormat)
                         .foregroundStyle(.secondary)
                     ForEach(doses) { dose in
-                        Text("\(dose.timestamp, format: markerTimeFormat) · \(formatUnits(dose.units)) u · \(dose.insulinName ?? dose.kind.label)\(dose.isManual ? " · entered" : "")")
+                        Text("\(dose.timestamp, format: markerTimeFormat) · \(formatUnits(dose.units)) u · \(dose.insulinName ?? dose.kind.label)\(dose.isManual ? " · entered" : dose.pen?.awaitsAnswer == true ? " · priming or Dose?" : "")")
                             .fontWeight(.semibold)
                             .foregroundStyle(dose.kind.tint)
                     }

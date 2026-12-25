@@ -54,10 +54,10 @@ public struct PenDoseInfo: Codable, Equatable, Sendable {
     public enum Mark: String, Codable, Sendable {
         /// Looks like a priming shot.
         case priming
-        /// Too large for a priming shot, but another followed at once: a new cartridge being flushed, or a split Dose.
-        case followedAtOnce
+        /// May be a priming shot, a new cartridge being flushed, or a Dose: only the user knows, so they are asked.
+        case unsure
         /// The same, and Glooko has the pen's Doses around it, but not this one.
-        case followedAtOnceNotInGlooko
+        case unsureNotInGlooko
         /// Looks like a priming shot, but was also entered by hand.
         case primingButEntered
         /// Glooko has the pen's Doses around it, but not this one.
@@ -101,6 +101,8 @@ public struct PenDoseInfo: Codable, Equatable, Sendable {
     public var isDecidedByUser: Bool { decidedAt != nil }
     /// Counted, but worth a look.
     public var needsCheck: Bool { !isLeftOut && !isDecidedByUser && mark != nil }
+    /// The user has yet to say whether this was priming or a Dose. It counts until then, but does not go to Glooko.
+    public var awaitsAnswer: Bool { needsCheck && (mark == .unsure || mark == .unsureNotInGlooko) }
 }
 
 /// Which of two copies of one pen Dose to keep when another device sends its own: the user's own choice beats a scan's.

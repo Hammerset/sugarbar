@@ -29,8 +29,6 @@ public struct PenImport: Equatable, Sendable {
         case clockStartedOver
         /// Glooko has this many of the entries as the other kind of insulin.
         case otherKindInGlooko(count: Int)
-        /// On a first scan, this many entries over the priming amount were followed by another at once.
-        case followedAtOnce(count: Int)
 
         public var message: String {
             switch self {
@@ -40,8 +38,6 @@ public struct PenImport: Equatable, Sendable {
                 "The pen's clock has started over, so these times may be wrong and Doses may already be here. Check them before importing."
             case let .otherKindInGlooko(count):
                 "Glooko has \(count) of these Doses as the other kind of insulin. Check whether this pen holds rapid-acting or long-acting insulin."
-            case let .followedAtOnce(count):
-                "\(count == 1 ? "1 Dose" : "\(count) Doses") over 2 u had another within 2 minutes. That can be a split Dose, or a new cartridge being flushed. They count unless you switch them off."
             }
         }
     }
@@ -136,26 +132,23 @@ public struct PenImport: Equatable, Sendable {
                 guard enteredPriming.contains(dose.id) else { continue }
                 info.isLeftOut = false
                 info.mark = .primingButEntered
-            } else if let known = existing[dose.id]?.pen?.mark, known == info.mark.notInGlooko {
-                info.mark = known
+            } else if info.mark == nil, existing[dose.id]?.pen?.mark == .notInGlooko {
+                info.mark = .notInGlooko
             }
             doses[index] = dose.with(pen: info)
         }
 
         let matches = DoseMatches(doses + others, glookoTimeZone: glookoTimeZone)
-        if isFirstScan {
-            let inGlooko = others.filter { $0.isFromGlooko && $0.isFromPen && $0.kind == pen.kind }.map(\.timestamp)
-            for index in doses.indices where matches.penCopies[doses[index].id] == nil {
-                let time = doses[index].timestamp
-                guard var info = doses[index].pen, !info.isLeftOut, !info.isDecidedByUser, let mark = info.mark.notInGlooko,
-                      inGlooko.contains(where: { $0 < time && time.timeIntervalSince($0) < 86400 }),
-                      inGlooko.contains(where: { $0 > time && $0.timeIntervalSince(time) < 86400 })
-                else { continue }
-                info.mark = mark
-                doses[index] = doses[index].with(pen: info)
-            }
-            let followed = doses.filter { [.followedAtOnce, .followedAtOnceNotInGlooko].contains($0.pen?.mark) }.count
-            if followed > 0 { warnings.append(.followedAtOnce(count: followed)) }
+        let inGlooko = others.filter { $0.isFromGlooko && $0.isFromPen && $0.kind == pen.kind }.map(\.timestamp)
+        for index in doses.indices where matches.penCopies[doses[index].id] == nil {
+            let time = doses[index].timestamp
+            guard var info = doses[index].pen, isFirstScan || info.awaitsAnswer, !info.isLeftOut, !info.isDecidedByUser,
+                  let mark = info.mark.notInGlooko,
+                  inGlooko.contains(where: { $0 < time && time.timeIntervalSince($0) < 86400 }),
+                  inGlooko.contains(where: { $0 > time && $0.timeIntervalSince(time) < 86400 })
+            else { continue }
+            info.mark = mark
+            doses[index] = doses[index].with(pen: info)
         }
 
         let otherKind = others.filter { $0.isFromGlooko && $0.isFromPen && $0.kind != pen.kind }
@@ -204,7 +197,7 @@ private extension PenDoseInfo.Mark? {
     var notInGlooko: PenDoseInfo.Mark? {
         switch self {
         case nil: .notInGlooko
-        case .followedAtOnce: .followedAtOnceNotInGlooko
+        case .unsure: .unsureNotInGlooko
         default: nil
         }
     }
@@ -223,14 +216,41 @@ extension PenDoseInfo {
 /// Novo Nordisk's instructions ask for 2 units before an injection; people use up to that.
 let primingUnits = 2.0
 let primingGap = 120
+/// A small shot with the next one this soon after may be priming that took a while.
+let unsureGap = 600
 
-/// What each entry (newest first) looks like when the same pen fired again within two minutes: up to 2 units is a priming
-/// shot, whatever the size of the next one, since real Doses can be as small. Of a run only the last counts. Anything
-/// larger counts, but is worth a look. Glooko, too, keeps only the last shot of such a pair.
+/// What each entry (newest first) looks like when the same pen fired again soon after. Up to 2 units with another shot
+/// within two minutes is priming, whatever the size of the next one, since real Doses can be as small; of a run only the
+/// last counts. Glooko, too, keeps only the last shot of such a pair. More units, or a longer wait, leaves it to the user.
 func primingMarks(_ entries: [PenLogEntry]) -> [PenDoseInfo.Mark?] {
     entries.indices.map { index in
-        guard index > 0, entries[index - 1].penTime - entries[index].penTime <= primingGap else { return nil }
-        return entries[index].units <= primingUnits ? .priming : .followedAtOnce
+        guard index > 0 else { return nil }
+        let gap = entries[index - 1].penTime - entries[index].penTime
+        let isSmall = entries[index].units <= primingUnits
+        if gap <= primingGap { return isSmall ? .priming : .unsure }
+        return isSmall && gap <= unsureGap ? .unsure : nil
+    }
+}
+
+/// "Was this priming or a Dose?", about one shot.
+public struct PenQuestion: Equatable, Sendable, Identifiable {
+    public let dose: InsulinDose
+    /// The shot that followed, and how many seconds later.
+    public let nextUnits: Double?
+    public let nextAfter: Int?
+
+    public var id: String { dose.id }
+    public var isMissingInGlooko: Bool { dose.pen?.mark == .unsureNotInGlooko }
+}
+
+/// What to ask the user about, newest first. `asked` keeps shots in the list that were answered while it is on screen.
+public func penQuestions(in doses: [InsulinDose], asked: Set<String> = []) -> [PenQuestion] {
+    let scanned = doses.filter(\.isScanned)
+    return scanned.filter { $0.pen?.awaitsAnswer == true || asked.contains($0.id) }.chronological().reversed().map { dose in
+        let next = scanned
+            .filter { $0.id != dose.id && $0.pen!.serial == dose.pen!.serial && $0.pen!.epoch == dose.pen!.epoch && $0.pen!.penTime >= dose.pen!.penTime }
+            .min { ($0.pen!.penTime, $0.id) < ($1.pen!.penTime, $1.id) }
+        return PenQuestion(dose: dose, nextUnits: next?.units, nextAfter: next.map { $0.pen!.penTime - dose.pen!.penTime })
     }
 }
 

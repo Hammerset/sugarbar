@@ -79,7 +79,7 @@ struct PenScanView: View {
                         Text("Does this pen hold another insulin? Change it here.")
                     }
                 }
-                PenImportSections(penImport: current(plan), isPreview: false) { model.setLeftOut($1, scannedDoseId: $0) }
+                PenImportSections(penImport: current(plan), isPreview: false, stored: model.allScannedDoses) { model.setLeftOut($1, scannedDoseId: $0) }
             }
         case let .tested(reading):
             PenTestResult(reading: reading) { copyLog }
@@ -297,19 +297,28 @@ private struct PenSetupSection: View {
 struct PenImportSections: View {
     let penImport: PenImport
     let isPreview: Bool
+    /// Once saved, everything read from any pen, so a question left open by an earlier scan is asked again.
+    var stored: [InsulinDose] = []
     let setLeftOut: (_ id: String, _ isLeftOut: Bool) -> Void
+    @State private var asked: Set<String> = []
 
     private var shown: [PenImport.Row] { isPreview ? penImport.rows.filter { $0.isNew || $0.isChanged } : penImport.news }
-    private var needsLook: [PenImport.Row] { shown.filter { $0.dose.isLeftOut || $0.dose.pen?.needsCheck == true || $0.dose.pen?.isDecidedByUser == true } }
+    private func isQuestion(_ row: PenImport.Row) -> Bool { asked.contains(row.id) || row.dose.pen?.awaitsAnswer == true }
+    private var needsLook: [PenImport.Row] { listed.filter { $0.dose.isLeftOut || $0.dose.pen?.needsCheck == true || $0.dose.pen?.isDecidedByUser == true } }
     private var plain: [PenImport.Row] {
         let looked = Set(needsLook.map(\.id))
-        return shown.filter { !looked.contains($0.id) }
+        return listed.filter { !looked.contains($0.id) }
     }
+    private var listed: [PenImport.Row] { shown.filter { !isQuestion($0) } }
 
     var body: some View {
         ForEach(penImport.warnings, id: \.message) { warning in
             Section { PenNotice(title: "Check this", detail: warning.message) }
         }
+        PenQuestionsSection(
+            doses: isPreview ? penImport.rows.map(\.dose) : stored, asked: $asked,
+            copies: Dictionary(uniqueKeysWithValues: penImport.rows.compactMap { row in row.copy.map { (row.id, $0) } }), setLeftOut: setLeftOut
+        )
         Section {
             Text(summary).font(.headline)
             if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
@@ -322,7 +331,7 @@ struct PenImportSections: View {
             } header: {
                 Text("Priming shots and other checks")
             } footer: {
-                Text("Switched off means not counted in Insulin on Board, the graph or Glooko. Sugarbar takes up to 2 u as priming when the same pen fires again within 2 minutes, whatever the size. Of several in a row only the last counts.")
+                Text("Switched off means not counted in Insulin on Board, the graph or Glooko. Sugarbar takes up to 2 u as priming when the same pen fires again within 2 minutes, whatever the size. Of several in a row only the last counts. When it is unsure, it asks.")
             }
         }
         if !plain.isEmpty {
@@ -365,6 +374,83 @@ struct PenImportSections: View {
         if fromGlooko > 0 { parts.append("\(fromGlooko) already here from Glooko") }
         if entered > 0 { parts.append("\(entered) entered by hand before") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ") + (fromGlooko + entered > 0 ? ". Each counts once." : "")
+    }
+}
+
+/// "Was this priming or a Dose?", with one tap per shot. A shot answered here stays in place, so a second tap cannot
+/// land on the next one and a wrong answer is easy to change.
+struct PenQuestionsSection: View {
+    let doses: [InsulinDose]
+    @Binding var asked: Set<String>
+    var copies: [String: PenImport.Copy] = [:]
+    let setLeftOut: (_ id: String, _ isLeftOut: Bool) -> Void
+
+    var body: some View {
+        let questions = penQuestions(in: doses, asked: asked)
+        if !questions.isEmpty {
+            Section {
+                ForEach(questions) { question in
+                    PenQuestionRow(question: question, copy: copies[question.id]) { isLeftOut in
+                        asked.formUnion(questions.map(\.id))
+                        setLeftOut(question.id, isLeftOut)
+                    }
+                }
+            } header: {
+                Text("Was this priming or a Dose?")
+            } footer: {
+                Text("Until you answer, a shot counts in Insulin on Board and is not sent to Glooko. You can answer later in Settings under Pens.")
+            }
+        }
+    }
+}
+
+private struct PenQuestionRow: View {
+    let question: PenQuestion
+    let copy: PenImport.Copy?
+    let answer: (_ isPriming: Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("\(formatUnits(question.dose.units)) u").fontWeight(.semibold)
+                    Text(question.dose.timestamp.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))
+                        .foregroundStyle(.secondary)
+                }
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                button("Priming", isPriming: true)
+                button("Dose", isPriming: false)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func button(_ title: String, isPriming: Bool) -> some View {
+        let isChosen = question.dose.pen?.isDecidedByUser == true && question.dose.isLeftOut == isPriming
+        return Button { answer(isPriming) } label: {
+            Label(title, systemImage: isChosen ? "checkmark.circle.fill" : "circle").frame(maxWidth: .infinity)
+        }
+        // Not the row's default style: a tap anywhere in the row would press both.
+        .buttonStyle(.bordered)
+        .tint(isChosen ? .accentColor : .secondary)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+
+    private var detail: String {
+        var parts: [String] = []
+        if let units = question.nextUnits, let seconds = question.nextAfter {
+            parts.append("\(formatUnits(units)) u followed \(seconds < 120 ? "\(seconds) s" : "\(seconds / 60) min") later.")
+        }
+        if question.isMissingInGlooko { parts.append("Glooko has the Doses around it, but not this one.") }
+        switch copy {
+        case .penDoseInGlooko: parts.append("Glooko has it as a Dose.")
+        case .typedIntoGlooko: parts.append("One like it was typed into Glooko.")
+        case .enteredByHand: parts.append("You entered one like it by hand.")
+        case nil: break
+        }
+        return parts.joined(separator: " ")
     }
 }
 
@@ -419,8 +505,7 @@ struct PenDoseRow: View {
         }
         let markNote: String? = switch dose.pen?.mark {
         case .priming: "Looks like a priming shot, not counted"
-        case .followedAtOnce: "Counted. Another followed within 2 min. Split Dose, or a new cartridge being flushed?"
-        case .followedAtOnceNotInGlooko: "Counted. Another followed within 2 min, and Glooko does not have this one. Split Dose, or a new cartridge being flushed?"
+        case .unsure, .unsureNotInGlooko: "Counted. Was this priming or a Dose?"
         case .primingButEntered: "Counted, because you entered it too. Was this a priming shot?"
         case .notInGlooko: "Counted. Glooko has the Doses around it, but not this one."
         case .user: dose.isLeftOut ? "Left out by you" : "Counted by you"

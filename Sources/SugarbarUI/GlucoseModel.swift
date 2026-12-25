@@ -235,6 +235,12 @@ open class GlucoseModel {
         return historyStore.scannedDoses(serial: serial, since: since)
     }
 
+    /// Everything read from any pen, for the questions about it.
+    public var allScannedDoses: [InsulinDose] {
+        _ = historyRevision
+        return historyStore.allDoses().filter(\.isScanned)
+    }
+
     /// What a scan would change. Nothing is saved until `importPen`.
     public func penImport(of reading: PenReading, pen: Pen, isFirstScan: Bool) -> PenImport {
         historyStore.penImport(of: reading, pen: pen, isFirstScan: isFirstScan)

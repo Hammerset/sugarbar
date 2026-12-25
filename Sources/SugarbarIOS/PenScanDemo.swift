@@ -21,7 +21,7 @@ enum PenScanDemo {
             (35, 6.5), (35.2, 2), (270, 4), (270.1, 2), (560, 8), (560.2, 2), (1470, 7), (1470.2, 2), (1700, 5.5), (2010, 9), (2010.2, 2), (2900, 6), (4400, 4.5),
         ]
         if scenario == "flush" { log = log.flatMap { $0.minutes == 1700 ? [(minutes: 1700, units: 2), (minutes: 1700.3, units: 5), (minutes: 1700.6, units: 5)] : [$0] } }
-        if scenario == "priming" { log = [(minutes: 4, units: 1), (minutes: 4.3, units: 2), (minutes: 12, units: 2), (minutes: 20, units: 2), (minutes: 20.3, units: 5), (minutes: 20.6, units: 5)] + log }
+        if scenario == "priming" { log = [(minutes: 4, units: 1), (minutes: 4.3, units: 2), (minutes: 12, units: 2), (minutes: 17, units: 2), (minutes: 20, units: 2), (minutes: 20.3, units: 5), (minutes: 20.6, units: 5)] + log }
         if scenario == "interrupted" { for index in 1...40 { log.append((minutes: 4400 + Double(index) * 300, units: Double(index % 9 + 3))) } }
         let lag = scenario == "drift" ? 900 : 0
         func reading(_ minutes: Double) -> PenReading {

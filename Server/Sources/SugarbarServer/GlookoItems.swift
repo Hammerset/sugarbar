@@ -55,7 +55,8 @@ enum GlookoItems {
         return .object(fields)
     }
 
-    /// Nil when the record should not be in Glooko: deleted, planned, a scanned entry that is left out, or not a Dose Sugarbar sends.
+    /// Nil when the record should not be in Glooko: deleted, planned, a scanned entry that is left out or that the user has yet to
+    /// call priming or a Dose, or not a Dose Sugarbar sends.
     static func item(sourceKind: String, payload: JSONValue?, guid: String, mealGuid: String?, wallClock: GlookoWallClock) -> GlookoItem? {
         guard let payload else { return nil }
         switch sourceKind {
@@ -85,11 +86,7 @@ enum GlookoItems {
         let timestamp: Double
         let insulinName: String?
         let origin: String?
-        let pen: Pen?
-
-        struct Pen: Decodable {
-            let isLeftOut: Bool
-        }
+        let pen: PenDoseInfo?
     }
 
     private static func food(meal payload: JSONValue, guid: String, mealGuid: String?, wallClock: GlookoWallClock) -> GlookoItem? {
@@ -117,7 +114,7 @@ enum GlookoItems {
     /// A scanned pen Dose goes as a manual entry too: `deviceDelivered` entries hang on a pen Glooko itself has read.
     /// Glooko's read feed has more fields (`type`, `editable`, `incomplete`), but a write that sends them gets a 422.
     private static func insulin(dose payload: JSONValue, origin: String, guid: String, wallClock: GlookoWallClock) -> GlookoItem? {
-        guard let dose = try? payload.decode(DosePayload.self), dose.origin == origin, dose.pen?.isLeftOut != true,
+        guard let dose = try? payload.decode(DosePayload.self), dose.origin == origin, dose.pen?.isLeftOut != true, dose.pen?.awaitsAnswer != true,
               dose.kind == "bolus" || dose.kind == "basal", dose.units > 0
         else { return nil }
         let takenAt = Date(timeIntervalSinceReferenceDate: dose.timestamp)

@@ -6,6 +6,7 @@ import SugarbarUI
 struct PensView: View {
     let model: GlucoseViewModel
     @State private var isTesting = false
+    @State private var asked: Set<String> = []
 
     private var defaultKind: Binding<InsulinKind?> {
         Binding(
@@ -27,6 +28,7 @@ struct PensView: View {
 
     var body: some View {
         List {
+            PenQuestionsSection(doses: model.allScannedDoses, asked: $asked) { model.setLeftOut($1, scannedDoseId: $0) }
             if !model.pens.isEmpty {
                 Section {
                     ForEach(model.pens) { pen in
@@ -83,6 +85,7 @@ struct PenDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var setup: PenSetup
     @State private var asksAboutDoses = false
+    @State private var asked: Set<String> = []
 
     init(model: GlucoseViewModel, pen: Pen) {
         self.model = model
@@ -104,8 +107,9 @@ struct PenDetailView: View {
             } footer: {
                 Text("Serial \(pen.serial)")
             }
+            PenQuestionsSection(doses: model.scannedDoses(serial: pen.serial, since: .distantPast), asked: $asked) { model.setLeftOut($1, scannedDoseId: $0) }
             Section {
-                ForEach(doses) { dose in
+                ForEach(doses.filter { !asked.contains($0.id) && $0.pen?.awaitsAnswer != true }) { dose in
                     PenDoseRow(dose: dose) { model.setLeftOut($1, scannedDoseId: $0) }
                 }
             } header: {
