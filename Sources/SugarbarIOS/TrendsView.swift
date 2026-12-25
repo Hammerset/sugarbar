@@ -51,7 +51,8 @@ struct TrendsView: View {
                         .planMeal { openMealLog(.plan) },
                     ])
                     GlanceDetails(
-                        windowLabel: window.label,
+                        window: window,
+                        now: model.now,
                         readings: series,
                         doses: model.chartDoses(window: window),
                         meals: model.chartMeals(window: window),
@@ -61,8 +62,7 @@ struct TrendsView: View {
                         suggestions: model.therapySuggestions,
                         onAccept: model.acceptSuggestion,
                         onDismiss: model.dismissSuggestion,
-                        onOpenMeal: { openMealLog(.plan) },
-                        forecastReview: model.forecastReview
+                        onOpenMeal: { openMealLog(.plan) }
                     )
                     .font(.subheadline)
                     .padding(16)

@@ -93,6 +93,9 @@ struct TherapySettingsView: View {
             } footer: {
                 Text(ExcludedDaysRows.note)
             }
+            Section(ForecastAccuracyRows.header) {
+                ForecastAccuracyRows(review: model.forecastReview)
+            }
             Section {
                 ForecastLearningRows(learning: model.forecastReview?.learning)
             } header: {
