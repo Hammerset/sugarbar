@@ -4,8 +4,8 @@ import SugarbarCore
 
 /// A platform-neutral history chart: readings against the reference range, with
 /// threshold lines, the latest point highlighted, insulin doses and meals marked
-/// along the floor, an optional dashed Forecast past the latest Reading, and
-/// drag-to-inspect selection.
+/// along the floor with insulin activity in its own lane above them, an optional
+/// dashed Forecast past the latest Reading, and drag-to-inspect selection.
 public struct GlucoseHistoryChart: View {
     private let series: [Reading]
     private let segments: [[Reading]]
@@ -14,6 +14,8 @@ public struct GlucoseHistoryChart: View {
     private let meals: [Meal]
     private let forecast: [ForecastPoint]
     private let reviewedForecast: [ForecastPoint]
+    private let insulinActivity: [InsulinActivityPoint]
+    private let activityTop: Double
     private let thresholds: Thresholds
     private let latest: Reading?
     private let valueTint: Color
@@ -27,6 +29,7 @@ public struct GlucoseHistoryChart: View {
         meals: [Meal] = [],
         forecast: [ForecastPoint] = [],
         reviewedForecast: [ForecastPoint] = [],
+        insulinActivity: [InsulinActivityPoint] = [],
         thresholds: Thresholds,
         latest: Reading?,
         valueTint: Color,
@@ -47,6 +50,8 @@ public struct GlucoseHistoryChart: View {
         self.meals = markerBucket.map { aggregateMeals(meals, bucket: $0) } ?? meals
         self.forecast = forecast
         self.reviewedForecast = reviewedForecast
+        self.insulinActivity = insulinActivity
+        self.activityTop = max(insulinActivity.map(\.unitsPerHour).max() ?? 0, minimumActivityScale)
         self.thresholds = thresholds
         self.latest = latest
         self.valueTint = valueTint
@@ -86,6 +91,8 @@ public struct GlucoseHistoryChart: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     .foregroundStyle(line.color.opacity(0.4))
             }
+
+            insulinActivityMarks(baseline: activityBaseline)
 
             ForEach(segments.indices, id: \.self) { index in
                 ForEach(segments[index], id: \.timestamp) { reading in
@@ -211,6 +218,16 @@ public struct GlucoseHistoryChart: View {
             }
         }
         .chartYScale(domain: yDomain)
+        .chartYAxis {
+            let floor = glucoseFloor
+            AxisMarks { value in
+                if insulinActivity.isEmpty || (value.as(Double.self) ?? 0) >= floor {
+                    AxisGridLine()
+                    AxisTick()
+                    AxisValueLabel()
+                }
+            }
+        }
         .frame(height: 180)
     }
 
@@ -299,6 +316,33 @@ public struct GlucoseHistoryChart: View {
         return SugarbarCore.nearestReading(to: date, in: series)
     }
 
+    /// Scaled to the busiest moment shown, but never so far that a small Bolus fills the lane.
+    @ChartContentBuilder
+    private func insulinActivityMarks(baseline: Double) -> some ChartContent {
+        let scale = (activityLaneHeight - 0.3) / activityTop
+        ForEach(insulinActivity, id: \.date) { point in
+            AreaMark(
+                x: .value("Time", point.date),
+                yStart: .value("No activity", baseline),
+                yEnd: .value("Insulin activity", baseline + point.unitsPerHour * scale),
+                series: .value("Segment", "insulin-activity")
+            )
+            .foregroundStyle(InsulinKind.bolus.tint.opacity(0.2))
+            .accessibilityHidden(true)
+        }
+        ForEach(insulinActivity, id: \.date) { point in
+            LineMark(
+                x: .value("Time", point.date),
+                y: .value("Insulin activity", baseline + point.unitsPerHour * scale),
+                series: .value("Segment", "insulin-activity-line")
+            )
+            .lineStyle(StrokeStyle(lineWidth: 1))
+            .foregroundStyle(InsulinKind.bolus.tint.opacity(0.7))
+            .accessibilityLabel(Text(point.date, format: .dateTime.hour().minute()))
+            .accessibilityValue(Text(activityText(point)))
+        }
+    }
+
     @ChartContentBuilder
     private func selectionMarks(for reading: Reading, doses: [InsulinDose], meals: [Meal]) -> some ChartContent {
         RuleMark(x: .value("Time", reading.timestamp))
@@ -314,6 +358,10 @@ public struct GlucoseHistoryChart: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(reading.timestamp, format: pointTimeFormat)
                         .foregroundStyle(.secondary)
+                    if let activity = activity(at: reading.timestamp) {
+                        Text(activityText(activity))
+                            .foregroundStyle(InsulinKind.bolus.tint)
+                    }
                     ForEach(doses) { dose in
                         Text("\(dose.timestamp, format: markerTimeFormat) · \(formatUnits(dose.units)) u · \(dose.insulinName ?? dose.kind.label)\(dose.isManual ? " · entered" : dose.pen?.awaitsAnswer == true ? " · priming or Dose?" : "")")
                             .fontWeight(.semibold)
@@ -352,12 +400,19 @@ public struct GlucoseHistoryChart: View {
                     .foregroundStyle(.secondary)
             }
             .annotation(position: .bottom, spacing: 4, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                Text(point.date, format: .dateTime.hour().minute())
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 4))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(point.date, format: .dateTime.hour().minute())
+                        .foregroundStyle(.secondary)
+                    if let activity = activity(at: point.date) {
+                        Text(activityText(activity))
+                            .foregroundStyle(InsulinKind.bolus.tint)
+                    }
+                }
+                .font(.caption2)
+                .fixedSize()
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(.background, in: RoundedRectangle(cornerRadius: 4))
             }
 
         PointMark(
@@ -388,12 +443,28 @@ public struct GlucoseHistoryChart: View {
         let values = series.map(\.value) + forecast.map(\.value) + reviewedForecast.map(\.value)
         let low = min(values.min() ?? thresholds.urgentLow, thresholds.urgentLow) - 0.5
         let high = max(values.max() ?? thresholds.urgentHigh, thresholds.urgentHigh) + 0.5
-        return max(0, low - stripHeight)...high
+        // The activity lane needs its full height, so the scale may then start below zero; the axis leaves that part blank.
+        return (insulinActivity.isEmpty ? max(0, low - stripHeight) : low - stripHeight)...high
     }
 
     private var glucoseFloor: Double { yDomain.lowerBound + stripHeight }
 
-    private var stripHeight: Double {
+    private var stripHeight: Double { markerStripHeight + (insulinActivity.isEmpty ? 0 : activityLaneHeight) }
+
+    private var activityBaseline: Double { yDomain.lowerBound + markerStripHeight }
+
+    /// The point nearest `date`; nil when insulin is hardly acting then.
+    private func activity(at date: Date) -> InsulinActivityPoint? {
+        insulinActivity
+            .min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+            .flatMap { $0.unitsPerHour >= 0.05 ? $0 : nil }
+    }
+
+    private func activityText(_ point: InsulinActivityPoint) -> String {
+        "Insulin acting \(formatUnits((point.unitsPerHour * 10).rounded() / 10)) u/h"
+    }
+
+    private var markerStripHeight: Double {
         let rows = doseRows + (meals.isEmpty ? 0 : 1)
         return rows == 0 ? 0 : 1.4 + Double(rows - 1) * rowHeight
     }
@@ -415,6 +486,10 @@ public struct GlucoseHistoryChart: View {
 }
 
 private let maxLinePoints = 600
+/// In mmol/L of the chart's scale.
+private let activityLaneHeight = 2.5
+/// Units per hour; about the peak of a 3 u Bolus.
+private let minimumActivityScale = 1.0
 
 public let mealTint: Color = .orange
 public let claudeReviewTint: Color = .teal
