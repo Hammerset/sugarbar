@@ -171,6 +171,7 @@ struct PanelView: View {
             meals: model.chartMeals(window: window),
             forecast: model.chartForecast(window: window),
             reviewedForecast: model.chartReviewedForecast(window: window),
+            insulinActivity: model.chartInsulinActivity(window: window),
             thresholds: thresholds,
             latest: model.latest,
             valueTint: model.content.tint,

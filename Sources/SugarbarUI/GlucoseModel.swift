@@ -151,6 +151,19 @@ open class GlucoseModel {
         window.isMultiDay ? [] : forecast?.displayPoints ?? []
     }
 
+    /// Through the end of the Forecast shown, or up to now without one.
+    public func chartInsulinActivity(window: HistoryWindow) -> [InsulinActivityPoint] {
+        guard !window.isMultiDay else { return [] }
+        _ = historyRevision
+        return insulinActivityFromHistory(
+            historyStore,
+            therapy: settings.therapy,
+            from: window.interval(endingAt: now).lowerBound,
+            to: max(now, chartForecast(window: window).last?.date ?? now),
+            now: now
+        )
+    }
+
     /// The reviewed curve, drawn beside the default one.
     public func chartReviewedForecast(window: HistoryWindow) -> [ForecastPoint] {
         guard !window.isMultiDay, case let .shown(review, forecast) = claudeReview, !review.changesNothing else { return [] }

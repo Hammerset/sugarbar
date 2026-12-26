@@ -205,6 +205,10 @@ _Avoid_: snapshot (that is the **Claude Snapshot**), revision, backup; Change Lo
 Bolus units still to act at a moment, from each Dose's exponential activity curve. Basal is not counted.
 _Avoid_: IOB in UI text, active insulin.
 
+**Insulin Activity**:
+How hard Bolus insulin is acting at a moment, in units per hour, summed over every Bolus still acting: the rate at which **Insulin on Board** falls. Drawn as a curve in its own lane under the glucose line on ranges up to 24 hours. Basal is not counted.
+_Avoid_: active insulin, insulin effect (that is mmol/L).
+
 **Carbs on Board**:
 Grams of logged Meal carbs not yet absorbed at a moment, with each Meal absorbing evenly over the carb absorption time.
 _Avoid_: COB in UI text, active carbs.
